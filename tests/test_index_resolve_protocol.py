@@ -48,7 +48,7 @@ async def test_not_found_fresh_catalog_never_refreshes():
 
 @respx.mock
 @pytest.mark.asyncio
-@pytest.mark.parametrize('status,entry,code', [('ambiguous',None,'ambiguous'),('ok',{**ENTRY,'market':'us'},'market'),('ok',{**ENTRY,'market':'unknown'},'market')])
+@pytest.mark.parametrize('status,entry,code', [('ambiguous',None,'ambiguous'),('ok',{**ENTRY,'market':'unknown'},'market')])
 async def test_rejected_resolve_never_refreshes(status, entry, code):
     respx.get(BASE + '/api/v1/indices/resolve').respond(200, json={"status":status,"entry":entry,"candidates":[ENTRY],"catalog":CATALOG})
     refresh = respx.post(BASE + '/api/v1/indices/refresh')

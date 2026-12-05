@@ -252,9 +252,7 @@ class StockRobotClient:
         if not isinstance(entry, dict) or not all(isinstance(entry.get(key), str) and entry[key]
                 for key in ("symbol", "name", "market", "return_type")):
             raise IndexResolveError("invalid", "当前服务缺少目录解析字段，请升级至绑定版本。")
-        if entry["market"] == "us":
-            raise IndexResolveError("market", "美股指数暂未开放。")
-        if entry["market"] not in {"hk", "a-shares"}:
+        if entry["market"] not in {"hk", "a-shares", "us", "jp", "kr", "uk", "eurozone"}:
             raise IndexResolveError("market", "市场尚未核验，暂不可分析。")
         aliases = entry.get("aliases", [])
         if not isinstance(aliases, list) or any(not isinstance(value, str) for value in aliases):
@@ -489,7 +487,7 @@ class StockRobotClient:
             if is_index:
                 return AnalyzeOutcome(
                     False,
-                    f"❌ 无法识别指数 {symbol}，请提供 A 股六位指数代码或主仓目录中的港股指数代码。"
+                    f"❌ 无法识别指数 {symbol}，请提供分析服务目录中的指数名称或代码。"
                     + public_error_detail(self._error_detail(resp)),
                 )
             detail = self._error_detail(resp)

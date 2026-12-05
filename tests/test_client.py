@@ -601,7 +601,7 @@ def test_analyze_index_invalid_symbol_422():
     )
     outcome = run(call_index("999999"))
     assert outcome.ok is False
-    assert "A 股六位指数代码" in outcome.user_message
+    assert "999999" in outcome.user_message and "无效的指数代码" in outcome.user_message
 
 
 @respx.mock

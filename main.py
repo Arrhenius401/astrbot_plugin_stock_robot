@@ -50,7 +50,7 @@ from .service_settings import SyncOutcome, sync_service_settings
 from .waiting_messages import SessionEvent, generate_text, notification_loop
 
 # 每个插件版本固定绑定已完成兼容验收的主仓正式标签，不追随开发分支或 latest。
-MANAGED_RELEASE_TAG = "v0.4.7"
+MANAGED_RELEASE_TAG = "v0.5.0"
 
 
 LATE_REPORT_WAIT_SECONDS = 120
@@ -537,15 +537,15 @@ class StockRobotPlugin(Star):
 
     @filter.llm_tool(name="analyze_index")
     async def analyze_index(self, event: AstrMessageEvent, symbol: str):
-        """分析一个 A 股或港股指数，并把完整研报以图片发送给用户。
+        """分析目录中的一个 A 股、港股、美股、日本、韩国、英国或欧元区指数，并把完整研报以图片发送给用户。
 
         仅用于指数走势、估值或表现。优先官方指数名称或代码；不要追加市场后缀、猜代码，
         不要用 ETF、成分股或其他指数替代。不确定时传用户原词，由服务解析。
         歧义时请用户选择，不得代选。ETF 自身表现不能用跟踪指数报告代替。
-        美股指数暂未开放。失败原因原样转述，不得扩展为指数不存在或建议替代标的。
+        失败原因原样转述，不得扩展为指数不存在或建议替代标的。
 
         Args:
-            symbol(string): A 股六位指数代码，或主仓目录中已核验的港股指数代码、明确名称；名称歧义时请用户选择具体代码。
+            symbol(string): 指数代码、名称或别名，例如 N225、日经225、EURO STOXX 50；名称歧义时请用户选择具体代码。
         """
         value = normalize_index_query(symbol)
         if re.fullmatch(r"\d{5}(?:\.HK)?", value):
