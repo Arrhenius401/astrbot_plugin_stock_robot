@@ -182,23 +182,26 @@ class ServiceLauncher:
             )
 
     def _failure(self, reason: str) -> ReadyOutcome:
-        if self.progress.stage and not reason.startswith("后台安装超时"):
-            reason = f"{self.progress.describe()}；{reason}"
+        self._reason = redact(reason)
+        message = self._reason
+        # 后台安装超时的详情已包含阶段和日志提示。
+        if not message.startswith("后台安装超时"):
+            if self.progress.stage:
+                message = f"{self.progress.describe()}；{message}"
             if self.progress.stage == 1:
-                reason += (
+                message += (
                     "；请检查 GitHub 源码地址与网络后重载；详见插件日志和 service.log"
                 )
             elif self.progress.stage == 3:
-                reason += (
+                message += (
                     "；请检查 package_index_url 和安装输出后重载；详见 service.log"
                 )
             else:
-                reason += "；详见插件日志和 service.log"
-        self._reason = redact(reason)
+                message += "；详见插件日志和 service.log"
         if not self._stopped:
             self._state = "failed"
-        logger.warning("服务未就绪：%s", self._reason)
-        return ReadyOutcome(False, self._reason)
+        logger.warning("服务未就绪：%s", message)
+        return ReadyOutcome(False, message)
 
     async def _cleanup_runtimes(self, *, legacy: bool) -> None:
         """删除未使用的自举目录；拿不到服务锁时跳过，避免删除他实例候选。"""
@@ -310,7 +313,7 @@ class ServiceLauncher:
             original_runtime = runtime_path(self.instance)
             if self._process is not None:
                 if self._process.returncode is None:
-                    return self._failure("自建进程仍运行，健康探测失败，请查看插件日志")
+                    return self._failure("自建进程仍运行，健康探测失败")
                 await self._cleanup_process()
             self._state = "starting"
             heartbeat = asyncio.create_task(self._report_progress())
@@ -323,7 +326,7 @@ class ServiceLauncher:
             if not instance_ready(self.instance, self.extras) or needs_upgrade:
                 if not allow_install:
                     return self._failure(
-                        self._reason or "安装尚未完成，请重载插件后查看安装日志"
+                        self._reason or "安装尚未完成，请重载插件"
                     )
                 if self._runner is None:
                     return self._failure("未配置安装命令执行器")
@@ -513,13 +516,13 @@ class ServiceLauncher:
                 if proc.returncode is not None:
                     await self._cleanup_process()
                     return self._failure(
-                        f"分析服务提前退出（退出码 {proc.returncode}），详见插件日志"
+                        f"分析服务提前退出（退出码 {proc.returncode}）"
                     )
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     await self._cleanup_process()
                     return self._failure(
-                        f"分析服务启动超时（{self.timeout:g} 秒），详见插件日志"
+                        f"分析服务启动超时（{self.timeout:g} 秒）"
                     )
                 try:
                     healthy = await asyncio.wait_for(

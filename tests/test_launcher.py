@@ -551,15 +551,16 @@ async def test_stop_during_creation_obtains_and_reaps_process(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_failed_install_is_not_repeated_during_call(tmp_path, monkeypatch):
+async def test_failed_install_is_not_repeated_during_call(tmp_path, monkeypatch, caplog):
     calls = 0
 
     async def health(_):
         return False
 
-    async def install(*args, **kwargs):
+    async def install(*args, progress, **kwargs):
         nonlocal calls
         calls += 1
+        progress.enter(1, "下载源码")
         return launcher.StepResult(False, "安装失败")
 
     monkeypatch.setattr(launcher, "probe_health", health)
@@ -567,10 +568,18 @@ async def test_failed_install_is_not_repeated_during_call(tmp_path, monkeypatch)
     monkeypatch.setattr(launcher, "ensure_instance", install)
     service = make_launcher(tmp_path)
     service.start_background()
-    assert not (await service.ensure_ready(wait_timeout=1)).ok
-    assert not (await service.ensure_ready(wait_timeout=1)).ok
+    try:
+        outcomes = [await service.ensure_ready(wait_timeout=1) for _ in range(3)]
+    finally:
+        await service.stop()
+
     assert calls == 1
-    await service.stop()
+    for outcome in outcomes:
+        assert not outcome.ok
+        assert "安装失败" in outcome.reason
+        assert outcome.reason.count("[1/5]") == 1
+        assert outcome.reason.count("service.log") == 1
+    assert caplog.messages == [f"服务未就绪：{outcome.reason}" for outcome in outcomes]
 
 
 def write_instance_config(tmp_path):
