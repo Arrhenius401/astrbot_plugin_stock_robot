@@ -295,10 +295,11 @@ class ServiceLauncher:
                                 f"当前分析服务版本为 {actual or '未知'}，插件绑定要求 {expected}；"
                                 "未复用或终止来源未确认的服务，请停止旧服务后重载插件。"
                             )
-                        # 只回收本启动器创建的进程，随后走既有候选升级/回滚流程。
-                        logger.warning("自建服务版本 %s 与绑定 %s 不一致，准备升级", actual, expected)
-                        await self._cleanup_process()
-                        reusable = False
+                        # 请求路径沿用已就绪的自建旧版，允许安装时才停止它并尝试升级。
+                        if allow_install:
+                            logger.warning("自建服务版本 %s 与绑定 %s 不一致，准备升级", actual, expected)
+                            await self._cleanup_process()
+                            reusable = False
                 if reusable:
                     self._state = "ready"
                     self._reason = ""

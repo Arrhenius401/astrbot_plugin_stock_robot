@@ -693,6 +693,47 @@ async def test_healthy_pinned_version_can_be_reused(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_requests_keep_healthy_old_service_after_upgrade_download_fails(tmp_path, monkeypatch):
+    service = make_launcher(tmp_path, managed_release_tag="v0.5.0")
+    configured(service)
+    old = FakeProcess()
+    started = False
+    installs = 0
+
+    async def health(_):
+        return started and old.returncode is None
+
+    async def spawn(*args, **kwargs):
+        nonlocal started
+        assert not started
+        started = True
+        return old
+
+    async def install(*args, **kwargs):
+        nonlocal installs
+        installs += 1
+        return launcher.StepResult(False, "下载源码失败：HTTP 404")
+
+    monkeypatch.setattr(launcher, "probe_health", health)
+    monkeypatch.setattr(launcher, "probe_service_version", lambda *_: asyncio.sleep(0, "0.4.6"))
+    monkeypatch.setattr(launcher, "instance_ready", lambda *_: True)
+    monkeypatch.setattr(launcher, "source_matches_release", lambda *_: False)
+    monkeypatch.setattr(launcher, "ensure_instance", install)
+    monkeypatch.setattr(launcher, "spawn_process", spawn)
+
+    try:
+        service.start_background()
+        assert (await service.ensure_ready(wait_timeout=1)).ok
+        for _ in range(2):
+            outcome = await service.ensure_ready(wait_timeout=1)
+            assert outcome.ok, outcome.reason
+        assert old.terminated == 0
+        assert installs == 1
+    finally:
+        await service.stop()
+
+
+@pytest.mark.asyncio
 async def test_owned_healthy_old_service_enters_existing_upgrade_flow(tmp_path, monkeypatch):
     from unittest.mock import AsyncMock
     service = make_launcher(tmp_path, managed_release_tag='v0.4.1')
