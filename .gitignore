@@ -206,5 +206,6 @@ marimo/_static/
 marimo/_lsp/
 __marimo__/
 
-# 本地验收环境、源码归档与测试产物
+# 本地开发文档、验收环境与测试产物
+/docs/development/
 /tmp/
