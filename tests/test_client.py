@@ -388,7 +388,7 @@ def test_initialize_does_not_wait_for_provider(
         started = []
         import threading
         downloading = threading.Event()
-        def wait_for_stop(path, *, stop):
+        def wait_for_stop(path, *, stop, mirror_url=""):
             downloading.set()
             assert stop.wait(3), "terminate 应停止字体后台任务"
         monkeypatch.setattr(plugin_main, "ensure_chinese_font", wait_for_stop)

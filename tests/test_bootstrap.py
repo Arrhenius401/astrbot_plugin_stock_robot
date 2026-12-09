@@ -2,6 +2,7 @@
 
 import asyncio
 import ctypes
+import hashlib
 import importlib
 import io
 import json
@@ -1055,3 +1056,174 @@ async def test_cancel_after_parent_exit_reaps_inherited_pipe_child(
                 stderr=asyncio.subprocess.DEVNULL,
             )
             await killer.wait()
+
+
+@pytest.mark.asyncio
+async def test_published_source_repairs_partial_old_install_and_reuses_cache(tmp_path, monkeypatch):
+    instance = tmp_path / "instance"
+    installed_stub(instance, "v0.5.0")
+    (instance / "install-state.json").unlink()
+    content = archive()
+    digest = hashlib.sha256(content).hexdigest()
+    metadata = tmp_path / "release.json"
+    metadata.write_text(json.dumps({"tag": "v0.6.0", "commit": "c" * 40, "sha256": digest}))
+    monkeypatch.setattr(bootstrap, "SOURCE_METADATA_PATH", metadata)
+    requests = []
+    requests_allowed = True
+
+    def respond(request):
+        assert requests_allowed, f"已校验缓存应支持离线安装：{request.url}"
+        requests.append((request.url.host, request.url.path))
+        if request.url.path.endswith(".json"):
+            return httpx.Response(200, json={"tag": "v0.6.0", "commit": "c" * 40, "sha256": digest})
+        return httpx.Response(200, content=b"damaged" if request.url.host == "mirror.example" else content)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        bootstrap.httpx, "AsyncClient",
+        lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs),
+    )
+
+    async def make_env(path, *args, **kwargs):
+        for entry in (bootstrap.venv_python(path), bootstrap.venv_launcher(path)):
+            entry.parent.mkdir(parents=True, exist_ok=True)
+            entry.touch()
+        return bootstrap.StepResult(True)
+
+    async def runner(*_):
+        return 0, ""
+
+    monkeypatch.setattr(bootstrap, "make_env", make_env)
+    kwargs = {
+        "runner": runner, "expected_release_tag": "v0.6.0",
+        "published_source": True, "source_mirror": "https://mirror.example/downloads",
+    }
+    result = await bootstrap.ensure_instance(instance, None, "", **kwargs)
+    assert result.ok, result.detail
+    assert [host for host, _ in requests] == ["mirror.example", "codeload.github.com"]
+    assert bootstrap.source_matches_release(instance, "v0.6.0")
+    assert json.loads((instance / "src/.bootstrap-source.json").read_text())["release_tag"] == "v0.5.0"
+    requests_allowed = False
+    result = await bootstrap.ensure_instance(
+        tmp_path / "fresh", None, "", source_cache=instance / ".source-archives", **kwargs,
+    )
+    assert result.ok, result.detail
+    assert bootstrap.instance_ready(tmp_path / "fresh", "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_chunk", [False, True])
+async def test_first_byte_deadline_only_applies_before_body(tmp_path, monkeypatch, first_chunk):
+    class DelayedBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            if first_chunk:
+                yield b"part"
+            await asyncio.sleep(.08)
+            yield b"end"
+
+    monkeypatch.setattr(bootstrap, "SOURCE_FIRST_BYTE_TIMEOUT", .02)
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=DelayedBody()))
+    target = tmp_path / "archive"
+    async with httpx.AsyncClient(transport=transport) as client:
+        if first_chunk:
+            digest, size = await bootstrap._stream_verified_source(client, "https://mirror.example/file", target)
+            assert size == 7 and digest == hashlib.sha256(b"partend").hexdigest()
+        else:
+            with pytest.raises(bootstrap.SourceAttemptError, match="首字节超时") as failed:
+                await bootstrap._stream_verified_source(client, "https://mirror.example/file", target)
+            assert failed.value.size == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("official_ok", [True, False])
+async def test_mirror_cannot_replace_bundled_digest(tmp_path, monkeypatch, official_ok):
+    content = archive()
+    digest = hashlib.sha256(content).hexdigest()
+    metadata = tmp_path / "release.json"
+    metadata.write_text(json.dumps({"tag": "v0.6.0", "commit": "c" * 40, "sha256": digest}))
+    monkeypatch.setattr(bootstrap, "SOURCE_METADATA_PATH", metadata)
+    attempts = []
+
+    def respond(request):
+        attempts.append(request.url.host)
+        assert not request.url.path.endswith(".json")
+        valid = request.url.host == "codeload.github.com" and official_ok
+        return httpx.Response(200, content=content if valid else b"damaged")
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(bootstrap.httpx, "AsyncClient", lambda **kwargs: client(
+        transport=httpx.MockTransport(respond), **kwargs,
+    ))
+    cache = tmp_path / "cache"
+    distribution = await bootstrap._resolve_source_distribution("v0.6.0", "", cache)
+    result = await bootstrap._download_verified_source(distribution, tmp_path / "instance", cache, "", None)
+    assert result.ok is official_ok
+    assert attempts == ["ghfast.top", "codeload.github.com"]
+    if official_ok:
+        assert (cache / f"{digest}.zip").read_bytes() == content
+    else:
+        assert not list(cache.glob("*.zip"))
+        assert not (tmp_path / "instance/src").exists()
+
+
+@pytest.mark.asyncio
+async def test_managed_download_retries_one_temporary_failure(tmp_path, monkeypatch):
+    tag = "v0.6.0"
+    urls = ("https://mirror.example/source.zip", "https://github.com/test/source.zip")
+    distribution = bootstrap.SourceDistribution(tag, "c" * 40, "a" * 64, urls)
+    attempted = []
+
+    def respond(request):
+        attempted.append(request.url.host)
+        return httpx.Response(503 if request.url.host == "mirror.example" else 404)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        bootstrap.httpx, "AsyncClient",
+        lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    monkeypatch.setattr(bootstrap, "SOURCE_RETRY_DELAY", 0)
+    result = await bootstrap._download_verified_source(distribution, tmp_path / "instance", tmp_path, "", None)
+    assert not result.ok
+    assert attempted == ["mirror.example", "github.com", "mirror.example"]
+    assert "HTTP 503" in result.detail and "HTTP 404" in result.detail
+    assert not list(tmp_path.glob("*.zip"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("valid_archive", [True, False])
+async def test_missing_metadata_recovers_only_from_official_archive(tmp_path, monkeypatch, valid_archive):
+    metadata = tmp_path / "not-generated.json"
+    monkeypatch.setattr(bootstrap, "SOURCE_METADATA_PATH", metadata)
+    buffer = io.BytesIO(archive())
+    with zipfile.ZipFile(buffer, "a") as bundle:
+        bundle.comment = b"c" * 40
+    content = buffer.getvalue() if valid_archive else b"bad archive"
+    attempts = []
+
+    def respond(request):
+        attempts.append(request.url.host)
+        return httpx.Response(200, content=content)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(bootstrap.httpx, "AsyncClient", lambda **kwargs: client(
+        transport=httpx.MockTransport(respond), **kwargs,
+    ))
+    cache = tmp_path / "cache"
+    if valid_archive:
+        distribution = await bootstrap._resolve_source_distribution("v0.6.0", "", cache)
+        result = await bootstrap._download_verified_source(distribution, tmp_path / "instance", cache, "", None)
+        assert result.ok, result.detail
+        assert distribution.commit == "c" * 40
+        assert bootstrap.source_matches_release(tmp_path / "instance", "v0.6.0")
+        def offline(*args, **kwargs):
+            raise AssertionError("官方恢复记录和已验归档应支持离线续装")
+        monkeypatch.setattr(bootstrap.httpx, "AsyncClient", offline)
+        distribution = await bootstrap._resolve_source_distribution("v0.6.0", "", cache)
+        result = await bootstrap._download_verified_source(distribution, tmp_path / "fresh", cache, "", None)
+        assert result.ok, result.detail
+    else:
+        with pytest.raises(zipfile.BadZipFile):
+            await bootstrap._resolve_source_distribution("v0.6.0", "", cache)
+        assert not list(cache.glob("*.zip"))
+    assert attempts == ["codeload.github.com"]

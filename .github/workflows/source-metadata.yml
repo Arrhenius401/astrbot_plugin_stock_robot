@@ -1,0 +1,43 @@
+name: 自动更新绑定版本元数据
+on:
+  push:
+    branches: [master]
+    paths:
+      - main.py
+      - scripts/prepare_source_metadata.py
+      - .github/workflows/source-metadata.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: source-metadata
+  cancel-in-progress: false
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 生成并保存供仓库链接安装使用的元数据
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for attempt in 1 2 3; do
+            git fetch origin master
+            git reset --hard origin/master
+            python scripts/prepare_source_metadata.py
+            if git diff --quiet -- source-release.json && [ -z "$(git ls-files --others source-release.json)" ]; then
+              exit 0
+            fi
+            git add source-release.json
+            git commit -m 'build(安装): 自动同步绑定版本元数据'
+            if git push origin HEAD:master; then
+              exit 0
+            fi
+          done
+          echo '元数据回写失败；安装器仍可自动从官方恢复，无须手工补文件。'
+          exit 1

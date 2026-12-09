@@ -254,3 +254,47 @@ def test_mirror_failover_validates_hash(tmp_path, monkeypatch):
     assert calls[0].startswith(fonts.FONT_DOWNLOAD_SOURCES[0])
     assert calls[1].startswith(fonts.FONT_DOWNLOAD_SOURCES[1])
     assert (tmp_path / "font").read_bytes() == data
+
+
+def test_font_mirror_order_and_cancel_during_network_wait(tmp_path, monkeypatch):
+    import asyncio
+    import time
+    from threading import Event
+
+    calls = []
+    stop = Event()
+    entered = Event()
+    cancelled = Event()
+
+    async def blocked(request):
+        calls.append(str(request.url))
+        if len(calls) < 4:
+            return httpx.Response(403)
+        entered.set()
+        try:
+            await asyncio.sleep(30)
+        finally:
+            cancelled.set()
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        fonts.httpx, "AsyncClient",
+        lambda **kwargs: client(transport=httpx.MockTransport(blocked), **kwargs),
+    )
+    with ThreadPoolExecutor() as pool:
+        task = pool.submit(
+            REAL_DOWNLOAD, "font.ttf", tmp_path / "font", time.monotonic() + 30,
+            stop, mirror_url="https://mirror.example/fonts",
+        )
+        try:
+            assert entered.wait(3)
+        finally:
+            stop.set()
+        with pytest.raises(TimeoutError):
+            task.result(timeout=2)
+    assert cancelled.is_set()
+    assert calls[0].startswith("https://mirror.example/fonts/")
+    assert calls[1].startswith("https://raw.githubusercontent.com/")
+    assert calls[2].startswith("https://ghfast.top/")
+    assert calls[3].startswith("https://cdn.jsdelivr.net/")
+    assert not (tmp_path / "font").exists()

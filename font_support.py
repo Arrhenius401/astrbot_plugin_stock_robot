@@ -10,6 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 from threading import Event, RLock
+from urllib.parse import urlsplit
 
 import httpx
 from astrbot.api import logger
@@ -20,9 +21,9 @@ FONT_BASE_URL = (
     f"{FONT_REVISION}/assets/fonts/"
 )
 FONT_DOWNLOAD_SOURCES = (
+    FONT_BASE_URL,
     "https://ghfast.top/" + FONT_BASE_URL,
     f"https://cdn.jsdelivr.net/gh/Arrhenius401/astrbot_plugin_stock_robot@{FONT_REVISION}/assets/fonts/",
-    FONT_BASE_URL,
 )
 DOWNLOAD_ATTEMPT_SECONDS = 30
 FALLBACK_SOURCE = Path(__file__).parent / "assets/fonts/NotoSansCJKsc-Regular.otf"
@@ -221,9 +222,13 @@ def _install_fonts(data_dir: Path, source: Path, bold_source: Path) -> None:
             logger.warning("受管字体检查失败: %s: %s；请重启 AstrBot 后重试", type(error).__name__, error)
 
 
-def _download_font(filename: str, target: Path, deadline: float, stop: Event | None = None) -> None:
+def _download_font(
+    filename: str, target: Path, deadline: float, stop: Event | None = None, *,
+    mirror_url: str = "",
+) -> None:
     """流式下载至隔离目录，固定摘要且限制单文件大小和总等待时间。"""
-    for base_url in FONT_DOWNLOAD_SOURCES:
+    sources = (mirror_url.rstrip("/") + "/", *FONT_DOWNLOAD_SOURCES) if mirror_url else FONT_DOWNLOAD_SOURCES
+    for base_url in sources:
         if (stop is not None and stop.is_set()) or time.monotonic() >= deadline:
             raise TimeoutError("字体下载超时或已停止")
         try:
@@ -262,7 +267,20 @@ def _download_from_source(filename: str, target: Path, deadline: float,
         if digest.hexdigest() != FONT_HASHES[filename]:
             raise ValueError("字体 SHA-256 校验失败")
 
-    asyncio.run(consume())
+    async def download_while_enabled() -> None:
+        task = asyncio.create_task(consume())
+        try:
+            while stop is not None and not task.done():
+                if stop.is_set():
+                    raise TimeoutError("字体下载已停止")
+                await asyncio.wait((task,), timeout=0.1)
+            await task
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(download_while_enabled())
     if (stop is not None and stop.is_set()) or time.monotonic() >= deadline:
         raise TimeoutError("字体下载超时或已停止")
     from PIL import ImageFont
@@ -291,7 +309,9 @@ def _prepare_fallback(data_dir: Path) -> None:
                 _RESTART_REQUIRED.add(str(data_dir.resolve()))
 
 
-def ensure_chinese_font(data_dir: Path, *, stop: Event | None = None) -> None:
+def ensure_chinese_font(
+    data_dir: Path, *, stop: Event | None = None, mirror_url: str = "",
+) -> None:
     """已有完整字体离线复用；仅为缺失或已知旧版下载完整字库。"""
     # 安装函数使用同一锁；RLock 避免嵌套锁死并串行化下载和安装。
     with _FONT_LOCK:
@@ -299,6 +319,12 @@ def ensure_chinese_font(data_dir: Path, *, stop: Event | None = None) -> None:
             if stop is not None and stop.is_set():
                 return
             _prepare_fallback(data_dir)
+            if mirror_url:
+                parsed = urlsplit(mirror_url)
+                if (parsed.scheme != "https" or not parsed.hostname or parsed.username
+                        or parsed.password or parsed.query or parsed.fragment):
+                    logger.warning("字体镜像地址无效，继续使用备用源")
+                    mirror_url = ""
             needed = []
             unknown = False
             for filename in FONT_FILES:
@@ -319,7 +345,10 @@ def ensure_chinese_font(data_dir: Path, *, stop: Event | None = None) -> None:
                 sources = {name: Path(temporary) / name for name in FONT_FILES}
                 for filename in needed:
                     logger.info("正在下载完整中文字体: %s", FONT_FILES[filename])
-                    _download_font(filename, sources[filename], deadline, stop)
+                    if mirror_url:
+                        _download_font(filename, sources[filename], deadline, stop, mirror_url=mirror_url)
+                    else:
+                        _download_font(filename, sources[filename], deadline, stop)
                 if stop is not None and stop.is_set():
                     return
                 _install_fonts(data_dir, sources["font.ttf"], sources["font-bold.ttf"])

@@ -25,7 +25,7 @@
   },
   "install_timeout_seconds": {
     "description": "后台安装最长用时（秒）", "type": "int", "default": 1800,
-    "hint": "下载程序、安装依赖和换源重试的总时限；网络慢时可调大。修改后重载插件生效。"
+    "hint": "源码准备、安装依赖和换源重试共享此总时限。源码下载每次最多 300 秒。修改后重载插件生效。"
   },
   "package_index_url": {
     "description": "Python 安装包下载源（选填）", "type": "string", "default": "",

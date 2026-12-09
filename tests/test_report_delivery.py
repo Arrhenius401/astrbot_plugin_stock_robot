@@ -129,6 +129,22 @@ async def test_file_failure_only_short_error_and_no_link(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_confirmed_queue_attempts_leave_notices_to_retry_owner(tmp_path):
+    service = manager(tmp_path, Renderer(OSError("字体失败")))
+    event = Event(file_error=OSError("unsupported"))
+    assert service.reserve()
+    try:
+        assert not await service.deliver_reserved(event, "# 报告", "000300", "index")
+        assert len(event.files) == 1
+        assert event.messages == []
+        await service.notify_delivery_failure(event)
+        assert len(event.messages) == 1
+        assert "图片和文件都未能发送" in event.messages[0]
+    finally:
+        service.release()
+
+
+@pytest.mark.asyncio
 async def test_explicit_size_rejection_tries_zip_once(tmp_path):
     service = manager(tmp_path, Renderer(OSError("字体失败")))
 

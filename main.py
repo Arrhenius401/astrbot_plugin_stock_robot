@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import json
 import math
+import os
 import re
 import time
 from copy import copy
@@ -50,7 +51,7 @@ from .service_settings import SyncOutcome, sync_service_settings
 from .waiting_messages import SessionEvent, generate_text, notification_loop
 
 # 每个插件版本固定绑定已完成兼容验收的主仓正式标签，不追随开发分支或 latest。
-MANAGED_RELEASE_TAG = "v0.5.0"
+MANAGED_RELEASE_TAG = "v0.6.0"
 
 
 LATE_REPORT_WAIT_SECONDS = 120
@@ -213,6 +214,8 @@ class StockRobotPlugin(Star):
             progress=progress,
             llm_loader=partial(read_llm_config, self.context),
             managed_release_tag=MANAGED_RELEASE_TAG,
+            published_source=True,
+            source_mirror=os.environ.get("STOCK_ROBOT_MIRROR_URL", "").strip(),
             settings_sync=partial(self._sync_service_settings, data_dir),
         )
         self._launcher.start_background()
@@ -227,6 +230,7 @@ class StockRobotPlugin(Star):
         try:
             await asyncio.to_thread(
                 ensure_chinese_font, Path(get_astrbot_data_path()), stop=self._font_stop,
+                mirror_url=os.environ.get("STOCK_ROBOT_FONT_MIRROR_URL", "").strip(),
             )
         except Exception as error:  # noqa: BLE001 — 不阻止服务启动
             logger.warning("无法准备 AstrBot 中文字体: %s: %s", type(error).__name__, error)
@@ -286,8 +290,6 @@ class StockRobotPlugin(Star):
         """先回收任务和自建服务，HTTP 客户端始终关闭。"""
         self._stopping = True
         self._font_stop.set()
-        if self._font_task is not None:
-            await asyncio.gather(self._font_task, return_exceptions=True)
         if self._waiting_task is not None:
             self._waiting_task.cancel()
             await asyncio.gather(self._waiting_task, return_exceptions=True)
@@ -307,7 +309,11 @@ class StockRobotPlugin(Star):
                     if self._launcher is not None:
                         await self._launcher.stop()
         finally:
-            await self._client.aclose()
+            try:
+                await self._client.aclose()
+            finally:
+                if self._font_task is not None:
+                    await asyncio.gather(self._font_task, return_exceptions=True)
 
     # ------------------------------------------------------------------
     # LLM 工具
@@ -509,6 +515,7 @@ class StockRobotPlugin(Star):
             saved["error"] = error_name or "delivery_failed"
             if record is not None:
                 self._pending.save_accepted(record)
+            await self._delivery.notify_delivery_failure(event)
         finally:
             await self._storage.io(self._storage.finish, task_id, None,
                                    "success" if success else "failed", "queued_delivery", error_name)

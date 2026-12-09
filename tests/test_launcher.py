@@ -569,10 +569,13 @@ async def test_failed_install_is_not_repeated_during_call(tmp_path, monkeypatch,
     service = make_launcher(tmp_path)
     service.start_background()
     try:
-        outcomes = [await service.ensure_ready(wait_timeout=1) for _ in range(3)]
+        outcomes = [await service.ensure_ready(wait_timeout=1)]
+        service.progress.started -= 3600
+        outcomes.extend([await service.ensure_ready(wait_timeout=1) for _ in range(2)])
     finally:
         await service.stop()
 
+    assert len({outcome.reason for outcome in outcomes}) == 1
     assert calls == 1
     for outcome in outcomes:
         assert not outcome.ok

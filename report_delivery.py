@@ -207,7 +207,7 @@ class ReportDelivery:
                 task_id = await self.storage.io(
                     self.storage.begin, markdown, symbol, kind, task_id
                 )
-            await self._deliver_content(event, markdown, symbol, kind, session, result)
+            await self._deliver_content(event, markdown, symbol, kind, session, result, notify=not queue_origin)
         except asyncio.CancelledError:
             result.update(state="cancelled", error="CancelledError")
             raise
@@ -223,6 +223,9 @@ class ReportDelivery:
                 )
         return result
 
+    async def notify_delivery_failure(self, event: Any) -> None:
+        await self._notify(event, "❌ 报告已生成，但图片和文件都未能发送，请检查插件日志或稍后重试。")
+
     async def _deliver_content(
         self,
         event: Any,
@@ -231,6 +234,7 @@ class ReportDelivery:
         kind: str,
         session: _Session,
         result: dict,
+        *, notify: bool,
     ) -> None:
         async with session.lock:
             try:
@@ -257,7 +261,8 @@ class ReportDelivery:
                     symbol,
                     type(error).__name__,
                 )
-            await self._notify(event, "报告图片未能发送，正在发送完整 Markdown 文件。")
+            if notify:
+                await self._notify(event, "报告图片未能发送，正在发送完整 Markdown 文件。")
             try:
                 result["stage"] = "file"
                 async with asyncio.timeout(self.limits.file_timeout):
@@ -271,10 +276,8 @@ class ReportDelivery:
                     symbol,
                     type(error).__name__,
                 )
-                await self._notify(
-                    event,
-                    "❌ 报告已生成，但图片和文件都未能发送，请检查插件日志或稍后重试。",
-                )
+                if notify:
+                    await self.notify_delivery_failure(event)
 
     def _prepare_image(self, image: RenderedReport) -> bytes:
         if (

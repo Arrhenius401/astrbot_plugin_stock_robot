@@ -31,6 +31,7 @@ from .bootstrap import (
     runtime_path,
     runtime_pending,
     source_matches_release,
+    source_release_tag,
     spawn_process,
     venv_launcher,
     write_config,
@@ -88,6 +89,8 @@ class ServiceLauncher:
         package_index_url: str = "",
         progress: InstallProgress | None = None,
         managed_release_tag: str | None = None,
+        published_source: bool = False,
+        source_mirror: str = "",
         settings_sync: Callable[[Path], Any] | None = None,
     ):
         parsed = urlsplit(base_url)
@@ -125,6 +128,8 @@ class ServiceLauncher:
         self.package_index_url = package_index_url
         self.progress = progress or InstallProgress(data_dir / "service.log")
         self.managed_release_tag = managed_release_tag
+        self.published_source = published_source
+        self.source_mirror = source_mirror
         self._settings_sync = settings_sync
         self.data_dir = data_dir
         self.instance = data_dir / "instance"
@@ -137,7 +142,7 @@ class ServiceLauncher:
         self._log_task: asyncio.Task[None] | None = None
         self._stopped = False
         self._state: State = "idle"
-        self._reason = ""
+        self._failure_outcome: ReadyOutcome | None = None
         self._stop_lock = asyncio.Lock()
         self._service_lock = FileLock(data_dir / "managed-service.lock")
 
@@ -181,16 +186,15 @@ class ServiceLauncher:
                 pending=True,
             )
 
-    def _failure(self, reason: str) -> ReadyOutcome:
-        self._reason = redact(reason)
-        message = self._reason
-        # 后台安装超时的详情已包含阶段和日志提示。
-        if not message.startswith("后台安装超时"):
+    def _failure(self, reason: str, *, timed_out: bool = False) -> ReadyOutcome:
+        message = redact(reason)
+        # 安装总时限的诊断在中断时已经冻结。
+        if not timed_out:
             if self.progress.stage:
                 message = f"{self.progress.describe()}；{message}"
             if self.progress.stage == 1:
                 message += (
-                    "；请检查 GitHub 源码地址与网络后重载；详见插件日志和 service.log"
+                    "；请检查源码发布清单、下载源与网络后重载；详见插件日志和 service.log"
                 )
             elif self.progress.stage == 3:
                 message += (
@@ -201,7 +205,8 @@ class ServiceLauncher:
         if not self._stopped:
             self._state = "failed"
         logger.warning("服务未就绪：%s", message)
-        return ReadyOutcome(False, message)
+        self._failure_outcome = ReadyOutcome(False, message)
+        return self._failure_outcome
 
     async def _cleanup_runtimes(self, *, legacy: bool) -> None:
         """删除未使用的自举目录；拿不到服务锁时跳过，避免删除他实例候选。"""
@@ -280,6 +285,10 @@ class ServiceLauncher:
     async def _prepare(self, allow_install: bool) -> ReadyOutcome:
         heartbeat: asyncio.Task[None] | None = None
         original_runtime = self.instance
+        keep_running = False
+        if allow_install:
+            self._failure_outcome = None
+            self.progress.reset()
         try:
             original_runtime = runtime_path(self.instance)
             if self._stopped:
@@ -298,11 +307,17 @@ class ServiceLauncher:
                         # 请求路径沿用已就绪的自建旧版，允许安装时才停止它并尝试升级。
                         if allow_install:
                             logger.warning("自建服务版本 %s 与绑定 %s 不一致，准备升级", actual, expected)
-                            await self._cleanup_process()
+                            keep_running = (
+                                self.published_source
+                                and instance_ready(self.instance, self.extras)
+                                and source_matches_release(self.instance, f"v{actual}")
+                            )
+                            if not keep_running:
+                                await self._cleanup_process()
                             reusable = False
                 if reusable:
                     self._state = "ready"
-                    self._reason = ""
+                    self._failure_outcome = None
                     await self._cleanup_runtimes(legacy=False)
                     return ReadyOutcome(True)
             if not self._can_start or not self.auto_install:
@@ -312,7 +327,7 @@ class ServiceLauncher:
             if self._service_lock.file is None and not self._service_lock.acquire():
                 return self._failure("另一插件实例正在准备或运行此服务，请等待其退出")
             original_runtime = runtime_path(self.instance)
-            if self._process is not None:
+            if self._process is not None and not keep_running:
                 if self._process.returncode is None:
                     return self._failure("自建进程仍运行，健康探测失败")
                 await self._cleanup_process()
@@ -326,9 +341,11 @@ class ServiceLauncher:
             )
             if not instance_ready(self.instance, self.extras) or needs_upgrade:
                 if not allow_install:
-                    return self._failure(
-                        self._reason or "安装尚未完成，请重载插件"
-                    )
+                    if self._failure_outcome is not None:
+                        self._state = "failed"
+                        logger.warning("服务未就绪：%s", self._failure_outcome.reason)
+                        return self._failure_outcome
+                    return self._failure("安装尚未完成，请重载插件")
                 if self._runner is None:
                     return self._failure("未配置安装命令执行器")
                 result = await ensure_instance(
@@ -340,26 +357,43 @@ class ServiceLauncher:
                     package_index_url=self.package_index_url,
                     progress=self.progress,
                     expected_release_tag=(self.managed_release_tag if managed_release else None),
+                    **({"published_source": True, "source_mirror": self.source_mirror}
+                       if self.published_source and managed_release else {}),
                 )
                 if not result.ok:
                     if not needs_upgrade:
-                        return self._failure(result.detail)
+                        return self._failure(result.detail, timed_out=result.timed_out)
                     logger.warning("升级准备失败，将继续使用旧版本：%s", result.detail)
+                    if keep_running:
+                        self._state = "ready"
+                        return ReadyOutcome(True)
+            else:
+                self.progress.emit("已复用安装环境，正在准备启动分析服务")
             self.progress.enter(4, "检查程序与配置")
             result = await self._configure(allow_install)
             if not result.ok:
                 if runtime_pending(self.instance):
                     rollback_runtime(self.instance)
+                if keep_running:
+                    logger.warning("升级配置校验失败，继续使用已运行的旧版本：%s", result.detail)
+                    self._state = "ready"
+                    return ReadyOutcome(True)
                 return self._failure(result.detail)
             if self._stopped:
                 return ReadyOutcome(False, "插件已停用")
+            if keep_running:
+                await self._cleanup_process()
             self.progress.enter(5, "启动服务")
+            startup_started = asyncio.get_running_loop().time()
             outcome = await self._start()
-            if not outcome.ok and (runtime_path(self.instance) != original_runtime
-                                   or runtime_pending(self.instance)):
-                rollback_runtime(self.instance)
-                logger.warning("新版本健康检查失败，已恢复旧版本并重新启动")
-                outcome = await self._start()
+            if (
+                not outcome.ok
+                and (runtime_path(self.instance) != original_runtime or runtime_pending(self.instance))
+                and rollback_runtime(self.instance)
+            ):
+                logger.warning("新版本健康检查失败，已恢复旧版本")
+                if not self.published_source or instance_ready(self.instance, self.extras):
+                    outcome = await self._start()
             if outcome.ok:
                 try:
                     confirm_runtime(self.instance, drop_previous=True)
@@ -369,7 +403,8 @@ class ServiceLauncher:
                     )
                 else:
                     await self._cleanup_runtimes(legacy=True)
-                self.progress.emit("分析服务已就绪；" + self.progress.describe())
+                duration = asyncio.get_running_loop().time() - startup_started
+                self.progress.emit(f"分析服务已就绪，启动耗时 {duration:.1f} 秒")
             return outcome
         except asyncio.CancelledError:
             if self._service_lock.file is not None and (
@@ -381,9 +416,10 @@ class ServiceLauncher:
         except Exception as exc:  # noqa: BLE001 — 服务准备隔离边界，后台失败转为可见诊断
             if self._service_lock.file is not None and runtime_pending(self.instance):
                 await self._cleanup_process()
-                rollback_runtime(self.instance)
-                logger.warning("候选启动异常，正在重新启动旧版：%s", type(exc).__name__)
-                return await self._start()
+                if rollback_runtime(self.instance):
+                    logger.warning("候选启动异常，已恢复旧版本：%s", type(exc).__name__)
+                    if not self.published_source or instance_ready(self.instance, self.extras):
+                        return await self._start()
             return self._failure(
                 f"服务准备失败：{type(exc).__name__}：{redact(str(exc))}"
             )
@@ -488,6 +524,7 @@ class ServiceLauncher:
             logger.error("服务日志任务异常：%s", type(error).__name__)
 
     async def _start(self) -> ReadyOutcome:
+        expected_tag = source_release_tag(self.instance) if self.published_source else None
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self._log = RotatingLog(self.data_dir / "service.log")
         creation = asyncio.create_task(
@@ -532,8 +569,19 @@ class ServiceLauncher:
                 except TimeoutError:
                     healthy = False
                 if healthy:
+                    if expected_tag is not None:
+                        remaining = deadline - loop.time()
+                        try:
+                            actual = await asyncio.wait_for(probe_service_version(self.base_url), remaining)
+                        except TimeoutError:
+                            actual = None
+                        if actual != expected_tag.removeprefix("v"):
+                            await self._cleanup_process()
+                            return self._failure(
+                                f"分析服务版本检查失败：预期 {expected_tag}，实际 {actual or '未知'}"
+                            )
                     self._state = "ready"
-                    self._reason = ""
+                    self._failure_outcome = None
                     return ReadyOutcome(True)
                 await asyncio.sleep(min(0.2, max(0, deadline - loop.time())))
         except BaseException:  # 包括取消在内均先回收，随后原样传播

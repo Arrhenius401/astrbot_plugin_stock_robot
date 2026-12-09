@@ -32,6 +32,7 @@ from astrbot.api import logger
 
 from .disk_support import RotatingLog, safe_path
 
+SOURCE_METADATA_PATH = Path(__file__).parent / "source-release.json"
 DEFAULT_ARCHIVE_URL: str | None = None
 RUNTIME_OWNER = {"owner": "stock-robot-bootstrap-v1"}
 RELEASE_API_URL = (
@@ -44,6 +45,10 @@ SOURCE_ARCHIVE_URL = (
 INSTALL_TIMEOUT_SECONDS = 1800
 DEFAULT_PACKAGE_INDEX_URL = "https://pypi.tuna.tsinghua.edu.cn/simple"
 DOWNLOAD_TIMEOUT_SECONDS = 300
+SOURCE_CONNECT_TIMEOUT = 20
+SOURCE_FIRST_BYTE_TIMEOUT = 30
+SOURCE_RETRY_DELAY = 2
+SOURCE_RETRY_STATUSES = {408, 429, 500, 502, 503, 504}
 Runner = Callable[[list[str], Path], Awaitable[tuple[int, str]]]
 
 
@@ -52,11 +57,15 @@ class InstallProgress:
 
     def __init__(self, log_path: Path):
         self.log_path = log_path
+        self.latest_at: float | None
+        self.reset()
+
+    def reset(self) -> None:
         self.started = time.monotonic()
         self.stage = 0
         self.label = "准备安装"
         self.latest = ""
-        self.latest_at: float | None = None
+        self.latest_at = None
 
     def describe(self) -> str:
         elapsed = int(time.monotonic() - self.started)
@@ -97,6 +106,7 @@ class InstallProgress:
 class StepResult:
     ok: bool
     detail: str = ""
+    timed_out: bool = False
 
 
 def redact(text: str) -> str:
@@ -815,6 +825,249 @@ async def _latest_release(client: httpx.AsyncClient) -> tuple[str, dict[str, Any
     }
 
 
+@dataclass(frozen=True)
+class SourceDistribution:
+    tag: str
+    commit: str
+    sha256: str
+    urls: tuple[str, ...]
+
+    @classmethod
+    def from_manifest(cls, value: Any, tag: str, urls: tuple[str, ...]) -> SourceDistribution:
+        if not isinstance(value, dict) or value.get("tag") != tag:
+            raise ValueError("版本元数据与插件绑定版本不一致")
+        commit, sha256 = value.get("commit"), value.get("sha256")
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise ValueError("版本元数据缺少上游提交")
+        if not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256):
+            raise ValueError("版本元数据缺少有效 SHA-256")
+        return cls(tag, commit, sha256, urls)
+
+    def metadata(self) -> dict[str, str]:
+        return {"tag": self.tag, "commit": self.commit, "sha256": self.sha256}
+
+
+def _publication_urls(tag: str, mirror_url: str) -> tuple[str, ...]:
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+        raise ValueError("主仓须绑定正式版本标签")
+    official = release_archive_url(tag)
+    github = f"https://github.com/Arrhenius401/stock_robot/archive/refs/tags/{quote(tag, safe='')}.zip"
+    # 公共加速入口无需部署；所有来源使用插件内同一摘要校验。
+    accelerated = "https://ghfast.top/" + github
+    urls = (accelerated, official)
+    if not mirror_url:
+        return urls
+    root = mirror_url.rstrip("/")
+    address = urlsplit(root)
+    if (address.scheme != "https" or not address.hostname
+            or address.username or address.password or address.query or address.fragment):
+        raise ValueError("源码镜像须为不带凭据的 HTTPS 地址")
+    return (f"{root}/{tag}/stock-robot-{tag}.zip", official)
+
+
+async def _require_https(request: httpx.Request) -> None:
+    if request.url.scheme != "https":
+        raise httpx.UnsupportedProtocol("源码地址重定向到了非 HTTPS 地址", request=request)
+
+
+async def _resolve_source_distribution(
+    tag: str, mirror_url: str, cache_dir: Path,
+) -> SourceDistribution:
+    urls = _publication_urls(tag, mirror_url)
+    try:
+        value = json.loads(SOURCE_METADATA_PATH.read_text("utf-8"))
+        return SourceDistribution.from_manifest(value, tag, urls)
+    except (OSError, ValueError) as error:
+        logger.warning("插件内版本元数据不可用，自动从官方归档恢复：%s", type(error).__name__)
+    # 只复用本机先前从官方恢复的记录；下载镜像的清单从不作为信任来源。
+    recovered = cache_dir / f"official-{tag}.json"
+    if not safe_path(cache_dir) or not safe_path(recovered):
+        raise ValueError("源码缓存路径不安全")
+    if recovered.is_file():
+        try:
+            return SourceDistribution.from_manifest(json.loads(recovered.read_text("utf-8")), tag, urls)
+        except (OSError, ValueError) as error:
+            logger.warning("官方恢复记录损坏，重新获取：%s", type(error).__name__)
+    # 仓库更新早于自动流程完成时，仍可直接安装；仅信任官方 HTTPS 内容。
+    if not safe_path(cache_dir):
+        raise ValueError("源码缓存路径不安全")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".metadata-", dir=cache_dir) as directory:
+        archive = Path(directory) / "source.zip"
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(None, connect=SOURCE_CONNECT_TIMEOUT),
+            follow_redirects=True, event_hooks={"request": [_require_https]},
+        ) as client:
+            sha256, _ = await _stream_verified_source(client, release_archive_url(tag), archive)
+        with zipfile.ZipFile(archive) as bundle:
+            commit = bundle.comment.decode("ascii")
+            if not re.fullmatch(r"[0-9a-f]{40}", commit) or bundle.testzip() is not None:
+                raise ValueError("官方归档提交或完整性无效")
+        distribution = SourceDistribution(tag, commit, sha256, urls)
+        archive.replace(cache_dir / f"{sha256}.zip")
+        _write_json(recovered, distribution.metadata())
+        return distribution
+
+
+
+class SourceAttemptError(ValueError):
+    def __init__(self, message: str, size: int, *, retryable: bool):
+        super().__init__(message)
+        self.size = size
+        self.retryable = retryable
+
+
+async def _stream_verified_source(
+    client: httpx.AsyncClient, url: str, target: Path
+) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        async with asyncio.timeout(DOWNLOAD_TIMEOUT_SECONDS):
+            async with asyncio.timeout(SOURCE_FIRST_BYTE_TIMEOUT) as first_byte:
+                async with client.stream("GET", url) as response:
+                    response.raise_for_status()
+                    with target.open("wb") as output:
+                        async for chunk in response.aiter_bytes():
+                            if not chunk:
+                                continue
+                            if size == 0:
+                                first_byte.reschedule(None)
+                            size += len(chunk)
+                            digest.update(chunk)
+                            output.write(chunk)
+        if not size:
+            raise SourceAttemptError("响应正文为空", size, retryable=True)
+        return digest.hexdigest(), size
+    except httpx.ConnectTimeout as exc:
+        raise SourceAttemptError("连接超时", size, retryable=True) from exc
+    except TimeoutError as exc:
+        detail = "首字节超时" if first_byte.expired() else "单次尝试超时"
+        raise SourceAttemptError(detail, size, retryable=True) from exc
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        raise SourceAttemptError(
+            f"HTTP {status}", size, retryable=status in SOURCE_RETRY_STATUSES,
+        ) from exc
+    except httpx.TransportError as exc:
+        raise SourceAttemptError(f"传输失败：{type(exc).__name__}", size, retryable=True) from exc
+    except httpx.HTTPError as exc:
+        raise SourceAttemptError(f"请求失败：{type(exc).__name__}", size, retryable=False) from exc
+
+
+def _unpack_source(archive: Path, unpacked: Path, extras: str) -> Path:
+    _extract(archive, unpacked)
+    source = next(unpacked.iterdir())
+    required = ["requirements-core.lock.txt"]
+    if extras == "rag":
+        required.append("requirements-rag.lock.txt")
+    if any(not (source / name).is_file() for name in required):
+        raise ValueError("源码归档缺少所需锁定依赖清单")
+    return source
+
+
+async def _publish_source(source: Path, destination: Path) -> None:
+    for attempt in range(5):
+        try:
+            source.replace(destination)
+            return
+        except PermissionError as error:
+            if getattr(error, "winerror", None) not in {5, 32} or attempt == 4:
+                raise
+            logger.debug("源码目录暂时被占用，第 %s 次重试", attempt + 1)
+            await asyncio.sleep(0.05 * (attempt + 1))
+
+
+async def _download_verified_source(
+    distribution: SourceDistribution,
+    instance: Path,
+    cache_dir: Path,
+    extras: str,
+    progress: InstallProgress | None,
+) -> StepResult:
+    if _source_info(instance) and source_matches_release(instance, distribution.tag):
+        return StepResult(True, "复用版本匹配的源码")
+    if os.path.lexists(instance / "src"):
+        return StepResult(False, "现有源码无法安全复用")
+    if not safe_path(cache_dir):
+        return StepResult(False, "源码缓存目录路径不安全")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cached = cache_dir / f"{distribution.sha256}.zip"
+    cached_manifest = cache_dir / f"{distribution.tag}.json"
+
+    def emit(message: str) -> None:
+        if progress is not None:
+            progress.emit(message)
+        else:
+            logger.info("%s", message)
+
+    failures: list[str] = []
+    with tempfile.TemporaryDirectory(prefix=".download-", dir=cache_dir) as directory:
+        temporary = Path(directory)
+        archive = temporary / "source.zip"
+        source: Path | None = None
+        origin = distribution.urls[0]
+        if cached.is_file() and safe_path(cached):
+            try:
+                with cached.open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != distribution.sha256:
+                        raise ValueError("SHA-256 不匹配")
+                source = _unpack_source(cached, temporary / "cached", extras)
+            except (ValueError, zipfile.BadZipFile, NotImplementedError, RuntimeError) as exc:
+                emit(f"源码缓存校验失败，重新获取：{exc}")
+            else:
+                origin = str(cached)
+                emit("复用已校验的源码归档缓存")
+        if source is None:
+            retry: str | None = None
+            sources = list(distribution.urls)
+            timeout = httpx.Timeout(None, connect=SOURCE_CONNECT_TIMEOUT)
+            async with httpx.AsyncClient(
+                timeout=timeout, follow_redirects=True, event_hooks={"request": [_require_https]},
+            ) as client:
+                initial_attempts = len(sources)
+                for attempt, url in enumerate(sources, start=1):
+                    if attempt > initial_attempts:
+                        await asyncio.sleep(SOURCE_RETRY_DELAY)
+                    started = time.monotonic()
+                    size = 0
+                    host = urlsplit(url).hostname
+                    try:
+                        sha256, size = await _stream_verified_source(client, url, archive)
+                        if sha256 != distribution.sha256:
+                            raise ValueError("SHA-256 不匹配")
+                        source = _unpack_source(archive, temporary / f"attempt-{attempt}", extras)
+                    except (ValueError, zipfile.BadZipFile, NotImplementedError, RuntimeError) as exc:
+                        if isinstance(exc, SourceAttemptError):
+                            size = exc.size
+                            if exc.retryable and retry is None:
+                                retry = url
+                        failure = f"{attempt} 次 {host}，已收 {size} 字节，耗时 {time.monotonic()-started:.1f} 秒：{exc}"
+                        failures.append(failure)
+                        emit("源码下载失败：" + failure)
+                        if attempt == initial_attempts and retry is not None:
+                            sources.append(retry)
+                    else:
+                        origin = url
+                        archive.replace(cached)
+                        _write_json(cached_manifest, distribution.metadata())
+                        emit(f"源码下载完成：第 {attempt} 次 {host}，收到 {size} 字节，耗时 {time.monotonic()-started:.1f} 秒")
+                        break
+        if source is None:
+            return StepResult(False, "源码获取失败：" + "；".join(failures))
+        instance.mkdir(parents=True, exist_ok=True)
+        _write_json(source / ".bootstrap-source.json", {
+            "archive_url": origin,
+            "archive_sha256": distribution.sha256,
+            "release_tag": distribution.tag,
+            "release_commit": distribution.commit,
+            "release_resolution": "distribution",
+        })
+        # 临时目录与安装目录同在活动实例下，避免跨卷移动。
+        await _publish_source(source, instance / "src")
+    return StepResult(True)
+
+
 async def download_source(
     archive_url: str | None,
     instance: Path,
@@ -870,15 +1123,7 @@ async def download_source(
                     **release_info,
                 },
             )
-            for attempt in range(5):
-                try:
-                    source.replace(instance / "src")
-                    break
-                except PermissionError as error:
-                    if getattr(error, "winerror", None) not in {5, 32} or attempt == 4:
-                        raise
-                    logger.debug("源码目录暂时被占用，第 %s 次重试", attempt + 1)
-                    await asyncio.sleep(0.05)
+            await _publish_source(source, instance / "src")
         logger.info("自举源码下载完成：%s", redact(archive_url))
         return StepResult(True)
     except (
@@ -1065,6 +1310,8 @@ async def upgrade_instance(
     install_timeout: float,
     package_index_url: str,
     progress: InstallProgress | None,
+    published_source: bool = False,
+    source_mirror: str = "",
 ) -> StepResult:
     """在固定版本目录构建候选，原子切换指针；禁止搬迁虚拟环境。"""
     if _source_info(instance) is None:
@@ -1109,10 +1356,14 @@ async def upgrade_instance(
             package_index_url=package_index_url,
             progress=progress,
             expected_release_tag=release_tag,
+            **({"published_source": True, "source_mirror": source_mirror,
+                "source_cache": instance / ".source-archives"} if published_source else {}),
         )
         if not result.ok:
             await asyncio.to_thread(_remove_runtime, candidate)
-            return StepResult(False, f"自动升级准备失败：{result.detail}")
+            return StepResult(
+                False, f"自动升级准备失败：{result.detail}", timed_out=result.timed_out,
+            )
         if not source_matches_release(candidate, release_tag):
             await asyncio.to_thread(_remove_runtime, candidate)
             return StepResult(False, "自动升级候选版本与插件声明不一致")
@@ -1139,26 +1390,21 @@ async def ensure_instance(
     package_index_url: str = "",
     progress: InstallProgress | None = None,
     expected_release_tag: str | None = None,
+    published_source: bool = False,
+    source_mirror: str = "",
+    source_cache: Path | None = None,
 ) -> StepResult:
     if not math.isfinite(install_timeout) or install_timeout <= 0:
         return StepResult(False, "安装总时限必须为大于 0 的有限秒数")
     if extras not in {"", "rag"}:
         return StepResult(False, "bootstrap_extras 仅接受空或 rag")
-    if instance_ready(instance, extras):
-        if expected_release_tag is None or source_matches_release(instance, expected_release_tag):
-            return StepResult(True)
-        return await upgrade_instance(
-            instance,
-            expected_release_tag,
-            extras,
-            runner=runner,
-            install_timeout=install_timeout,
-            package_index_url=package_index_url,
-            progress=progress,
-        )
+    ready = instance_ready(instance, extras)
+    tags_match = expected_release_tag is None or source_matches_release(instance, expected_release_tag)
+    if ready and tags_match:
+        return StepResult(True)
     active = runtime_path(instance)
-    if active != instance:
-        # extras 改变或产物缺失时也在新的固定目录构建，旧环境不就地改装。
+    needs_candidate = active != instance or (not tags_match and (ready or _source_info(instance) is not None))
+    if needs_candidate:
         repair_tag = expected_release_tag or source_release_tag(instance)
         if repair_tag is None:
             return StepResult(False, "活动版本缺少正式发布标签，不能自动修复")
@@ -1166,26 +1412,31 @@ async def ensure_instance(
             instance, repair_tag, extras, runner=runner,
             install_timeout=install_timeout, package_index_url=package_index_url,
             progress=progress,
+            **({"published_source": True, "source_mirror": source_mirror} if published_source else {}),
         )
     try:
         async with asyncio.timeout(install_timeout):
             if progress is not None:
                 progress.enter(1, "下载源码（已有校验源码将复用）")
-            source_archive = (
-                archive_url
-                if archive_url is not None
-                else (
-                    release_archive_url(expected_release_tag)
-                    if expected_release_tag is not None
-                    else None
+            if published_source and expected_release_tag is not None:
+                if source_matches_release(instance, expected_release_tag):
+                    result = StepResult(True, "复用版本匹配的源码")
+                else:
+                    try:
+                        cache_dir = source_cache or instance / ".source-archives"
+                        distribution = await _resolve_source_distribution(expected_release_tag, source_mirror, cache_dir)
+                    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+                        return StepResult(False, f"插件版本元数据不可用：{redact(str(exc))}")
+                    result = await _download_verified_source(
+                        distribution, instance, cache_dir, extras, progress,
+                    )
+            else:
+                source_archive = archive_url
+                if source_archive is None and expected_release_tag is not None:
+                    source_archive = release_archive_url(expected_release_tag)
+                result = await download_source(
+                    source_archive, instance, extras=extras, release_tag=expected_release_tag,
                 )
-            )
-            result = await download_source(
-                source_archive,
-                instance,
-                extras=extras,
-                release_tag=expected_release_tag,
-            )
             if not result.ok:
                 return result
             if expected_release_tag is not None and not source_matches_release(instance, expected_release_tag):
@@ -1227,7 +1478,7 @@ async def ensure_instance(
                 detail += f"；最近输出：{progress.latest}"
         detail += "；请检查包源和网络，可增加 install_timeout_seconds 后重载，已有源码和缓存会复用；详见 service.log"
         logger.warning("%s", detail)
-        return StepResult(False, detail)
+        return StepResult(False, detail, timed_out=True)
     except OSError as exc:
         logger.warning("实例准备失败：%s", redact(str(exc)))
         return StepResult(False, f"实例准备失败：{redact(str(exc))}")
