@@ -230,7 +230,6 @@ class StockRobotPlugin(Star):
         try:
             await asyncio.to_thread(
                 ensure_chinese_font, Path(get_astrbot_data_path()), stop=self._font_stop,
-                mirror_url=os.environ.get("STOCK_ROBOT_FONT_MIRROR_URL", "").strip(),
             )
         except Exception as error:  # noqa: BLE001 — 不阻止服务启动
             logger.warning("无法准备 AstrBot 中文字体: %s: %s", type(error).__name__, error)

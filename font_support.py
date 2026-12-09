@@ -10,7 +10,6 @@ import tempfile
 import time
 from pathlib import Path
 from threading import Event, RLock
-from urllib.parse import urlsplit
 
 import httpx
 from astrbot.api import logger
@@ -20,7 +19,10 @@ FONT_BASE_URL = (
     "https://raw.githubusercontent.com/Arrhenius401/astrbot_plugin_stock_robot/"
     f"{FONT_REVISION}/assets/fonts/"
 )
+# 两条 GH-Proxy 线路属于同一服务体系；所有入口均校验固定版本摘要。
 FONT_DOWNLOAD_SOURCES = (
+    "https://edgeone.gh-proxy.org/" + FONT_BASE_URL,
+    "https://gh-proxy.com/" + FONT_BASE_URL,
     FONT_BASE_URL,
     "https://ghfast.top/" + FONT_BASE_URL,
     f"https://cdn.jsdelivr.net/gh/Arrhenius401/astrbot_plugin_stock_robot@{FONT_REVISION}/assets/fonts/",
@@ -223,12 +225,10 @@ def _install_fonts(data_dir: Path, source: Path, bold_source: Path) -> None:
 
 
 def _download_font(
-    filename: str, target: Path, deadline: float, stop: Event | None = None, *,
-    mirror_url: str = "",
+    filename: str, target: Path, deadline: float, stop: Event | None = None,
 ) -> None:
     """流式下载至隔离目录，固定摘要且限制单文件大小和总等待时间。"""
-    sources = (mirror_url.rstrip("/") + "/", *FONT_DOWNLOAD_SOURCES) if mirror_url else FONT_DOWNLOAD_SOURCES
-    for base_url in sources:
+    for base_url in FONT_DOWNLOAD_SOURCES:
         if (stop is not None and stop.is_set()) or time.monotonic() >= deadline:
             raise TimeoutError("字体下载超时或已停止")
         try:
@@ -310,7 +310,7 @@ def _prepare_fallback(data_dir: Path) -> None:
 
 
 def ensure_chinese_font(
-    data_dir: Path, *, stop: Event | None = None, mirror_url: str = "",
+    data_dir: Path, *, stop: Event | None = None,
 ) -> None:
     """已有完整字体离线复用；仅为缺失或已知旧版下载完整字库。"""
     # 安装函数使用同一锁；RLock 避免嵌套锁死并串行化下载和安装。
@@ -319,12 +319,6 @@ def ensure_chinese_font(
             if stop is not None and stop.is_set():
                 return
             _prepare_fallback(data_dir)
-            if mirror_url:
-                parsed = urlsplit(mirror_url)
-                if (parsed.scheme != "https" or not parsed.hostname or parsed.username
-                        or parsed.password or parsed.query or parsed.fragment):
-                    logger.warning("字体镜像地址无效，继续使用备用源")
-                    mirror_url = ""
             needed = []
             unknown = False
             for filename in FONT_FILES:
@@ -345,10 +339,7 @@ def ensure_chinese_font(
                 sources = {name: Path(temporary) / name for name in FONT_FILES}
                 for filename in needed:
                     logger.info("正在下载完整中文字体: %s", FONT_FILES[filename])
-                    if mirror_url:
-                        _download_font(filename, sources[filename], deadline, stop, mirror_url=mirror_url)
-                    else:
-                        _download_font(filename, sources[filename], deadline, stop)
+                    _download_font(filename, sources[filename], deadline, stop)
                 if stop is not None and stop.is_set():
                     return
                 _install_fonts(data_dir, sources["font.ttf"], sources["font-bold.ttf"])

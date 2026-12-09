@@ -268,7 +268,7 @@ def test_font_mirror_order_and_cancel_during_network_wait(tmp_path, monkeypatch)
 
     async def blocked(request):
         calls.append(str(request.url))
-        if len(calls) < 4:
+        if len(calls) < 5:
             return httpx.Response(403)
         entered.set()
         try:
@@ -284,7 +284,7 @@ def test_font_mirror_order_and_cancel_during_network_wait(tmp_path, monkeypatch)
     with ThreadPoolExecutor() as pool:
         task = pool.submit(
             REAL_DOWNLOAD, "font.ttf", tmp_path / "font", time.monotonic() + 30,
-            stop, mirror_url="https://mirror.example/fonts",
+            stop,
         )
         try:
             assert entered.wait(3)
@@ -293,8 +293,6 @@ def test_font_mirror_order_and_cancel_during_network_wait(tmp_path, monkeypatch)
         with pytest.raises(TimeoutError):
             task.result(timeout=2)
     assert cancelled.is_set()
-    assert calls[0].startswith("https://mirror.example/fonts/")
-    assert calls[1].startswith("https://raw.githubusercontent.com/")
-    assert calls[2].startswith("https://ghfast.top/")
-    assert calls[3].startswith("https://cdn.jsdelivr.net/")
+    assert [url.rsplit("/", 1)[0] + "/" for url in calls] == list(fonts.FONT_DOWNLOAD_SOURCES)
+    assert len(calls) == 5
     assert not (tmp_path / "font").exists()
