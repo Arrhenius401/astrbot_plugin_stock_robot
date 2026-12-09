@@ -14,8 +14,8 @@ from typing import Literal
 import httpx
 from astrbot.api import logger
 
-from .bootstrap import redact
-from .pending_queue import normalize_index_query
+from .conversations.pending_queue import normalize_index_query
+from .runtime.bootstrap import redact
 
 DEFAULT_BASE_URL = "http://127.0.0.1:25618"
 DEFAULT_TIMEOUT_SECONDS = 150

@@ -28,7 +28,7 @@ FONT_DOWNLOAD_SOURCES = (
     f"https://cdn.jsdelivr.net/gh/Arrhenius401/astrbot_plugin_stock_robot@{FONT_REVISION}/assets/fonts/",
 )
 DOWNLOAD_ATTEMPT_SECONDS = 30
-FALLBACK_SOURCE = Path(__file__).parent / "assets/fonts/NotoSansCJKsc-Regular.otf"
+FALLBACK_SOURCE = Path(__file__).resolve().parents[1] / "assets/fonts/NotoSansCJKsc-Regular.otf"
 FALLBACK_HASH = "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b"
 FONT_HASHES = {
     "font.ttf": "1aa9b25e91ba8ba42edac9d3ca187f37a35509a70ba72af4dcb697180ad92484",

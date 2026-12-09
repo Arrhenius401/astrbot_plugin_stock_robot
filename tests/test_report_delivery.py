@@ -12,8 +12,11 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from stock_robot_plugin_test.report_delivery import DeliveryLimits, ReportDelivery
-from stock_robot_plugin_test.report_renderer import (
+from stock_robot_plugin_test.plugin.reports.report_delivery import (
+    DeliveryLimits,
+    ReportDelivery,
+)
+from stock_robot_plugin_test.plugin.reports.report_renderer import (
     RenderedReport,
     ReportTooLarge,
 )
@@ -367,7 +370,7 @@ def test_capacity_rejected_before_new_analysis(tmp_path):
 async def test_retention_integrated_with_delivery(tmp_path, failure):
     import json
 
-    from stock_robot_plugin_test.report_storage import ReportStorage
+    from stock_robot_plugin_test.plugin.reports.report_storage import ReportStorage
 
     storage = ReportStorage(tmp_path)
     await storage.start()
@@ -399,7 +402,7 @@ async def test_retention_integrated_with_delivery(tmp_path, failure):
 async def test_cancelled_delivery_keeps_report_after_render_worker(tmp_path):
     import json
 
-    from stock_robot_plugin_test.report_storage import ReportStorage
+    from stock_robot_plugin_test.plugin.reports.report_storage import ReportStorage
 
     storage = ReportStorage(tmp_path)
     await storage.start()
@@ -424,7 +427,7 @@ async def test_cancelled_delivery_keeps_report_after_render_worker(tmp_path):
 
 @pytest.mark.asyncio
 async def test_retention_failure_does_not_change_successful_send(tmp_path, monkeypatch):
-    from stock_robot_plugin_test.report_storage import ReportStorage
+    from stock_robot_plugin_test.plugin.reports.report_storage import ReportStorage
 
     storage = ReportStorage(tmp_path)
     await storage.start()
@@ -508,7 +511,7 @@ async def test_other_platform_keeps_event_delivery(tmp_path):
 
 @pytest.mark.asyncio
 async def test_gold_webchat_delivery_retains_report_copy(tmp_path):
-    from stock_robot_plugin_test.report_storage import ReportStorage
+    from stock_robot_plugin_test.plugin.reports.report_storage import ReportStorage
 
     storage = ReportStorage(tmp_path)
     assert storage._lock.acquire()

@@ -30,9 +30,9 @@ import httpx
 import yaml
 from astrbot.api import logger
 
-from .disk_support import RotatingLog, safe_path
+from ..disk_support import RotatingLog, safe_path
 
-SOURCE_METADATA_PATH = Path(__file__).parent / "source-release.json"
+SOURCE_METADATA_PATH = Path(__file__).resolve().parents[2] / "source-release.json"
 DEFAULT_ARCHIVE_URL: str | None = None
 RUNTIME_OWNER = {"owner": "stock-robot-bootstrap-v1"}
 RELEASE_API_URL = (

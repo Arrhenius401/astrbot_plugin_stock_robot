@@ -10,9 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from stock_robot_plugin_test import report_storage
-from stock_robot_plugin_test.disk_support import FileLock, RotatingLog, safe_path
-from stock_robot_plugin_test.report_storage import ReportStorage
+from stock_robot_plugin_test.plugin.disk_support import FileLock, RotatingLog, safe_path
+from stock_robot_plugin_test.plugin.reports import report_storage
+from stock_robot_plugin_test.plugin.reports.report_storage import ReportStorage
 
 
 @pytest.fixture
@@ -310,7 +310,7 @@ def test_log_migration_preserves_archive_age_and_utf8(tmp_path):
 
 
 def test_log_cross_process_lock(tmp_path):
-    module = Path(report_storage.__file__).with_name("disk_support.py")
+    module = Path(report_storage.__file__).resolve().parents[1] / "disk_support.py"
     lock_path = tmp_path / "service.log.lock"
     script = (
         "import importlib.util,sys; "

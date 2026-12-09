@@ -15,6 +15,7 @@ import httpx
 import yaml
 from astrbot.api import logger
 
+from ..disk_support import FileLock, RotatingLog
 from .bootstrap import (
     INSTALL_TIMEOUT_SECONDS,
     InstallProgress,
@@ -36,7 +37,6 @@ from .bootstrap import (
     venv_launcher,
     write_config,
 )
-from .disk_support import FileLock, RotatingLog
 
 State = Literal["idle", "starting", "ready", "failed", "stopped"]
 

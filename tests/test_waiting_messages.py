@@ -6,8 +6,8 @@ import sys
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from stock_robot_plugin_test.pending_queue import PendingQueue
-from stock_robot_plugin_test.waiting_messages import notify_waiting
+from stock_robot_plugin_test.plugin.conversations.pending_queue import PendingQueue
+from stock_robot_plugin_test.plugin.conversations.waiting_messages import notify_waiting
 
 
 @pytest.fixture

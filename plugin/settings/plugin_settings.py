@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from .bootstrap import instance_ready, runtime_path
+from ..runtime.bootstrap import instance_ready, runtime_path
 
 DEFAULT_SERVICE_PORT = 25618
 

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from astrbot.api import logger
 
-from .disk_support import FileLock, RotatingLog, safe_path
+from ..disk_support import FileLock, RotatingLog, safe_path
 
 TASK_ID = re.compile(r"[0-9a-f]{32}")
 ARTIFACT = re.compile(r"(?:stock|index|gold)_[A-Za-z0-9_-]{1,32}_\d{8}_\d{6}\.(?:md|png)")

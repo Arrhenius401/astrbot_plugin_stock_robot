@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 from PIL import ImageFont
-from stock_robot_plugin_test import font_support as fonts
+from stock_robot_plugin_test.plugin import font_support as fonts
 
 FIXTURES = Path(__file__).resolve().parent.parent / ".cache/font-fixtures"
 REGULAR_SOURCE = FIXTURES / "StockRobotCJK-Regular.otf"

@@ -6,7 +6,10 @@ from io import BytesIO
 
 import pytest
 from PIL import Image
-from stock_robot_plugin_test.report_renderer import ReportRenderer, ReportTooLarge
+from stock_robot_plugin_test.plugin.reports.report_renderer import (
+    ReportRenderer,
+    ReportTooLarge,
+)
 
 
 @pytest.mark.asyncio

@@ -14,8 +14,8 @@ import zipfile
 import httpx
 import pytest
 
-bootstrap = importlib.import_module("stock_robot_plugin_test.bootstrap")
-launcher = importlib.import_module("stock_robot_plugin_test.launcher")
+bootstrap = importlib.import_module("stock_robot_plugin_test.plugin.runtime.bootstrap")
+launcher = importlib.import_module("stock_robot_plugin_test.plugin.runtime.launcher")
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("STOCK_ROBOT_SMOKE_BUILD_PATH"),

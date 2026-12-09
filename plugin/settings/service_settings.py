@@ -18,7 +18,7 @@ from typing import Any
 import yaml
 from astrbot.api import logger
 
-from .disk_support import FileLock
+from ..disk_support import FileLock
 
 SYNC_FILE = "service-settings-sync.json"
 LEGACY_SYNC_FILE = "retention-sync.json"

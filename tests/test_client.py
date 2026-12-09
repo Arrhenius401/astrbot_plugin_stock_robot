@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import respx
-from stock_robot_plugin_test.client import (
+from stock_robot_plugin_test.plugin.client import (
     ResolvedIndex,
     StockRobotClient,
     progress_message,

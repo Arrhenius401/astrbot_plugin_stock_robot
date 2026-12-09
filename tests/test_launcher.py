@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = types.ModuleType("launcher_test_plugin")
 PACKAGE.__path__ = [str(ROOT)]
 sys.modules.setdefault(PACKAGE.__name__, PACKAGE)
-launcher = importlib.import_module(f"{PACKAGE.__name__}.launcher")
+launcher = importlib.import_module(f"{PACKAGE.__name__}.plugin.runtime.launcher")
 
 
 def make_launcher(tmp_path, **overrides):

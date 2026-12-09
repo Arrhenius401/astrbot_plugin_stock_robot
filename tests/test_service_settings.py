@@ -4,11 +4,11 @@ import importlib
 import json
 
 import yaml
-from stock_robot_plugin_test.disk_support import FileLock
+from stock_robot_plugin_test.plugin.disk_support import FileLock
 
 
 def sync_module():
-    return importlib.import_module("stock_robot_plugin_test.service_settings")
+    return importlib.import_module("stock_robot_plugin_test.plugin.settings.service_settings")
 
 
 class Config(dict):

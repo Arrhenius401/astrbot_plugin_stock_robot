@@ -22,7 +22,7 @@ PACKAGE = "bootstrap_test_plugin"
 package = ModuleType(PACKAGE)
 package.__path__ = [str(ROOT)]
 sys.modules[PACKAGE] = package
-bootstrap = importlib.import_module(f"{PACKAGE}.bootstrap")
+bootstrap = importlib.import_module(f"{PACKAGE}.plugin.runtime.bootstrap")
 
 
 def installed_stub(instance, tag, extras=""):

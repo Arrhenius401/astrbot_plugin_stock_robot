@@ -8,7 +8,7 @@ import pytest
 
 
 def settings():
-    return importlib.import_module("stock_robot_plugin_test.plugin_settings")
+    return importlib.import_module("stock_robot_plugin_test.plugin.settings.plugin_settings")
 
 
 @pytest.mark.parametrize("value", [0, -1, 65536, True, "abc", "12.5", 12.5])
@@ -62,7 +62,7 @@ def test_port_migration_is_saved_once_and_keeps_backup(tmp_path):
 
 
 def test_existing_ready_rag_install_is_preserved(tmp_path):
-    bootstrap = importlib.import_module("stock_robot_plugin_test.bootstrap")
+    bootstrap = importlib.import_module("stock_robot_plugin_test.plugin.runtime.bootstrap")
     source = tmp_path / "src"
     source.mkdir()
     (source / "pyproject.toml").touch()

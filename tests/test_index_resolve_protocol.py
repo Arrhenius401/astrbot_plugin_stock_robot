@@ -4,8 +4,10 @@ import time
 import httpx
 import pytest
 import respx
-from stock_robot_plugin_test.client import IndexResolveError, StockRobotClient
-from stock_robot_plugin_test.pending_queue import normalize_index_query
+from stock_robot_plugin_test.plugin.client import IndexResolveError, StockRobotClient
+from stock_robot_plugin_test.plugin.conversations.pending_queue import (
+    normalize_index_query,
+)
 
 BASE = "http://127.0.0.1:25618"
 CATALOG = {"hsi_loaded": True, "hsi_aliases_loaded": True, "hsi_updated_at": time.time()}

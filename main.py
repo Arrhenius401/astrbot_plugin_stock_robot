@@ -20,12 +20,7 @@ from astrbot.core.utils.astrbot_path import (
     get_astrbot_plugin_data_path,
 )
 
-from .bootstrap import (
-    INSTALL_TIMEOUT_SECONDS,
-    InstallProgress,
-    run_command,
-)
-from .client import (
+from .plugin.client import (
     DEFAULT_TIMEOUT_SECONDS,
     IndexResolveError,
     ReportKind,
@@ -35,20 +30,33 @@ from .client import (
     public_error_detail,
     resolve_effective_timeout,
 )
-from .disk_support import FileLock
-from .font_support import (
+from .plugin.conversations.pending_queue import (
+    PendingQueue,
+    canonical_symbol,
+    normalize_index_query,
+)
+from .plugin.conversations.waiting_messages import (
+    SessionEvent,
+    generate_text,
+    notification_loop,
+)
+from .plugin.disk_support import FileLock
+from .plugin.font_support import (
     chinese_fonts_available,
     ensure_chinese_font,
     superscripts_available,
 )
-from .launcher import ServiceLauncher
-from .pending_queue import PendingQueue, canonical_symbol, normalize_index_query
-from .plugin_settings import migrate_port, resolve_legacy_extras
-from .report_delivery import ReportDelivery
-from .report_renderer import ReportRenderer
-from .report_storage import ReportStorage
-from .service_settings import SyncOutcome, sync_service_settings
-from .waiting_messages import SessionEvent, generate_text, notification_loop
+from .plugin.reports.report_delivery import ReportDelivery
+from .plugin.reports.report_renderer import ReportRenderer
+from .plugin.reports.report_storage import ReportStorage
+from .plugin.runtime.bootstrap import (
+    INSTALL_TIMEOUT_SECONDS,
+    InstallProgress,
+    run_command,
+)
+from .plugin.runtime.launcher import ServiceLauncher
+from .plugin.settings.plugin_settings import migrate_port, resolve_legacy_extras
+from .plugin.settings.service_settings import SyncOutcome, sync_service_settings
 
 # 每个插件版本固定绑定已完成兼容验收的主仓正式标签，不追随开发分支或 latest。
 MANAGED_RELEASE_TAG = "v0.6.0"

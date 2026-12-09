@@ -6,7 +6,7 @@ import importlib
 
 import pytest
 
-pending = importlib.import_module("stock_robot_plugin_test.pending_queue")
+pending = importlib.import_module("stock_robot_plugin_test.plugin.conversations.pending_queue")
 
 
 def test_group_shares_three_latest_targets_and_reports_eviction(tmp_path):

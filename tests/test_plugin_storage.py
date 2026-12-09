@@ -6,7 +6,7 @@ import sys
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from stock_robot_plugin_test.report_renderer import RenderedReport
+from stock_robot_plugin_test.plugin.reports.report_renderer import RenderedReport
 
 
 @pytest.fixture
