@@ -193,6 +193,8 @@ class StockRobotPlugin(Star):
         self._waiting_task: asyncio.Task | None = None
         self._batch_tasks: dict[str, asyncio.Task] = {}
         self._data_dir = data_dir
+        self._web = None
+        self._web_task = None
         self._owns_service = False
         self._settings_outcomes: tuple[SyncOutcome, ...] = ()
         self._mode_checked = False
@@ -227,12 +229,31 @@ class StockRobotPlugin(Star):
             settings_sync=partial(self._sync_service_settings, data_dir),
         )
         self._launcher.start_background()
+        if self.config.get("webui_enabled") is True:
+            try:
+                from astrbot import __version__
+                from astrbot.api import web  # noqa: F401 — 可选框架能力检查
+                version = tuple(int(item) for item in __version__.split(".")[:3])
+                if version < (4, 30, 3):
+                    raise ValueError("网页入口需要 AstrBot 4.30.3 或更新版本")
+                from .plugin.web import EmbeddedWeb
+                self._web = EmbeddedWeb(self, Path(__file__).parent)
+                self._web.register(self.context)
+                self._web_task = asyncio.create_task(self._prepare_web())
+            except (ImportError, ValueError) as error:
+                logger.warning("网页入口未启用：%s", error)
         await self._storage.start()
         self._waiting_task = asyncio.create_task(notification_loop(
             self._pending, self.context,
             lambda: self._launcher is not None and getattr(self._launcher, "state", "idle") == "ready",
             logger, worker_lock=self._waiting_lock, recover=self._recover_batches,
         ))
+
+    async def _prepare_web(self):
+        try:
+            await self._web.publish()
+        except (OSError, ValueError) as error:
+            logger.warning("网页资源未就绪：%s", error)
 
     async def _prepare_fonts(self):
         try:
@@ -296,6 +317,11 @@ class StockRobotPlugin(Star):
     async def terminate(self):
         """先回收任务和自建服务，HTTP 客户端始终关闭。"""
         self._stopping = True
+        if self._web_task is not None:
+            self._web_task.cancel()
+            await asyncio.gather(self._web_task, return_exceptions=True)
+        if self._web is not None:
+            await self._web.close()
         self._font_stop.set()
         if self._waiting_task is not None:
             self._waiting_task.cancel()

@@ -147,6 +147,11 @@ class ServiceLauncher:
         self._service_lock = FileLock(data_dir / "managed-service.lock")
 
     @property
+    def owns_process(self) -> bool:
+        """网页管理只连接本启动器持有的存活进程。"""
+        return self._process is not None and self._process.returncode is None
+
+    @property
     def state(self) -> State:
         return self._state
 

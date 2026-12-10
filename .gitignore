@@ -209,3 +209,8 @@ __marimo__/
 # 本地开发文档、验收环境与测试产物
 /docs/development/
 /tmp/
+
+# 随绑定版本生成的网页资源，不进入插件发布包
+views/stock/
+views/.stock-*/
+views/.previous-*/
