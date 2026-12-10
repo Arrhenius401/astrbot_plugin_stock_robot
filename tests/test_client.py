@@ -1261,3 +1261,76 @@ def test_stock_insufficient_history_keeps_backend_reason():
     assert not outcome.ok
     assert "未取得足够" in outcome.user_message
     assert "无法识别代码" not in outcome.user_message
+
+
+@pytest.mark.asyncio
+async def test_ai_entry_returns_objective_json_and_reuses_report(plugin_main):
+    import json
+
+    plugin = plugin_main.StockRobotPlugin(SimpleNamespace(), {"report_delivery": "交由 AI 分析"})
+    generated = []
+    report = {"schema_version": 1, "status": "ready", "complete": True, "analysis_mode": "objective",
+              "report_type": "gold", "symbol": "GOLD", "report_id": "original", "sections": []}
+
+    async def analyze(kind, symbol):
+        generated.append((kind, symbol))
+        return report
+
+    async def read(report_id, kind):
+        assert report_id == "original" and kind == "gold"
+        return report
+
+    plugin._client.objective_report = analyze
+    plugin._client.read_objective_report = read
+    event = SimpleNamespace(unified_msg_origin="group")
+    try:
+        first = json.loads(await plugin.analyze_gold(event))
+        assert first["content_included"] and first["report_id"] == "original"
+        again = json.loads(await plugin.analyze_gold(event, request_id=first["request_id"]))
+        assert not again["content_included"]
+        assert generated == [("gold", "GOLD")] and plugin._delivery._reserved == 0
+        assert not plugin._delivery._tasks
+    finally:
+        await plugin.terminate()
+
+
+@pytest.mark.asyncio
+async def test_objective_http_protocol_and_exact_read(respx_mock):
+    client = StockRobotClient(BASE, 150)
+    value = {"schema_version": 1, "status": "ready", "complete": True, "analysis_mode": "objective",
+             "report_type": "stock", "symbol": "AAPL", "report_id": "exact-A", "sections": []}
+    request = respx_mock.post(f"{BASE}/api/v1/analyze").mock(return_value=httpx.Response(200, json=value))
+    respx_mock.get(f"{BASE}/api/v1/reports/exact-A/objective").mock(return_value=httpx.Response(200, json=value))
+    try:
+        assert (await client.objective_report("stock", "AAPL"))["report_id"] == "exact-A"
+        import json
+        assert json.loads(request.calls[0].request.content)["report_format"] == "objective_json"
+        assert (await client.read_objective_report("exact-A", "stock"))["sections"] == []
+        request.mock(return_value=httpx.Response(200, json={"symbol": "AAPL", "score": 8}))
+        with pytest.raises(OSError):
+            await client.objective_report("stock", "AAPL")
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_delivery_mode_updates_only_current_tool_schema(plugin_main):
+    plugin = plugin_main.StockRobotPlugin(SimpleNamespace(), {"report_delivery": "交由 AI 分析"})
+    original = SimpleNamespace(name="analyze_stock", description="原图片工具，开启额外分析后评分",
+                               parameters={"type": "object", "properties": {"symbol": {}, "request_id": {}, "reread": {}}})
+    tool_set = SimpleNamespace(tools=[original])
+    try:
+        request = SimpleNamespace(func_tool=tool_set)
+        plugin._configure_report_tools(request)
+        assert "客观报告 JSON" in request.func_tool.tools[0].description
+        assert "request_id" in request.func_tool.tools[0].parameters["properties"]
+        assert "开启额外分析后评分" not in request.func_tool.tools[0].description
+        assert original.description == "原图片工具，开启额外分析后评分"
+        plugin._ai_mode = False
+        request = SimpleNamespace(func_tool=tool_set)
+        plugin._configure_report_tools(request)
+        assert request.func_tool.tools[0].parameters["required"] == ["symbol"]
+        assert "request_id" not in request.func_tool.tools[0].parameters["properties"]
+        assert "request_id" in original.parameters["properties"]
+    finally:
+        await plugin.terminate()

@@ -1,21 +1,31 @@
 {
-  "webui_enabled": {
-    "description": "在 AstrBot 中启用股票助手页面",
-    "type": "bool",
-    "default": false,
-    "hint": "从 AstrBot 后台打开现有股票助手界面，与聊天共用数据。修改后重载插件生效。"
-  },
   "extra_analysis_enabled": {
     "description": "额外分析",
     "type": "bool",
     "default": false,
-    "hint": "为 A 股/港股/美股个股和指数增加规则判断及 AI 解读；个股另提供有效维度评分，依据充分时生成规则信号。默认关闭。"
+    "hint": "为 A 股/港股/美股个股和指数增加规则判断及 AI 解读；个股另提供有效维度评分，依据充分时生成规则信号。默认关闭。 选择交由 AI 分析时，本次请求始终使用客观模式。"
+  },
+  "report_delivery": {
+    "description": "报告交付方式",
+    "type": "string",
+    "default": "报告图片",
+    "options": [
+      "报告图片",
+      "交由 AI 分析"
+    ],
+    "hint": "报告图片直接发送完整研报。交由 AI 分析会将完整客观报告数据返回给当前 AI，由它回答问题；该方式始终关闭本次额外分析。保存后重载插件生效。"
   },
   "cleanup_previous_reports": {
     "description": "清理历史原始报告",
     "type": "bool",
     "default": true,
     "hint": "删除分析服务中超过 7 天的个股、指数和黄金报告，删除后不可恢复。修改后重载插件生效。"
+  },
+  "webui_enabled": {
+    "description": "在 AstrBot 中启用股票助手页面",
+    "type": "bool",
+    "default": false,
+    "hint": "从 AstrBot 后台打开现有股票助手界面，与聊天共用数据。修改后重载插件生效。"
   },
   "service_port": {
     "description": "本机分析服务端口",

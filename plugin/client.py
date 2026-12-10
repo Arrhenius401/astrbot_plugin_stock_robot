@@ -235,7 +235,7 @@ class StockRobotClient:
                     or "hsi_updated_at" not in catalog):
                 raise IndexResolveError("upgrade", "当前服务缺少目录解析字段，请升级至绑定版本。")
             return payload
-        except (httpx.HTTPError, ValueError) as exc:
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
             if isinstance(exc, IndexResolveError):
                 raise
             raise IndexResolveError("unavailable", "指数目录服务暂不可用，未能确认身份；本次未生成报告。") from exc
@@ -346,6 +346,65 @@ class StockRobotClient:
             logger.warning("黄金分析响应缺少报告正文")
             return AnalyzeOutcome(False, "❌ 黄金报告正文不可用，请稍后重试。")
         return AnalyzeOutcome(True, markdown=markdown)
+
+    async def objective_report(self, kind: ReportKind, symbol: str) -> dict:
+        """取得本次请求绑定的客观报告，禁止回退到最新报告。"""
+        from .reports.ai_delivery import BACKGROUND_SECONDS
+
+        if kind == "index":
+            resolved = await self.resolve_index(symbol, 30)
+            symbol = resolved.symbol
+        path = {"stock": "/api/v1/analyze", "index": "/api/v1/index", "gold": "/api/v1/gold"}[kind]
+        try:
+            async with asyncio.timeout(BACKGROUND_SECONDS):
+                response = await self._http.post(
+                    self._base_url + path, json={"symbol": symbol, "report_format": "objective_json"},
+                    timeout=BACKGROUND_SECONDS,
+                )
+                response.raise_for_status()
+                return self._objective_payload(response.json(), kind=kind, symbol=symbol)
+        except httpx.TimeoutException as exc:
+            raise TimeoutError("客观报告后台等待已耗尽") from exc
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            logger.warning("客观报告请求失败：%s", type(exc).__name__)
+            raise OSError("服务不支持客观报告或本次请求失败") from exc
+
+    @staticmethod
+    def _objective_payload(value: object, *, kind: str, symbol: str | None = None) -> dict:
+        if (not isinstance(value, dict) or value.get("schema_version") != 1
+                or value.get("analysis_mode") != "objective" or value.get("report_type") != kind
+                or value.get("status") != "ready" or value.get("complete") is not True
+                or not isinstance(value.get("report_id"), str) or not value["report_id"]
+                or not isinstance(value.get("sections"), list)
+                or (symbol is not None and value.get("symbol") != symbol)):
+            raise ValueError("服务缺少可核验的客观报告协议，请升级配套分析服务")
+        for section in value["sections"]:
+            if not isinstance(section, dict) or not isinstance(section.get("blocks"), list):
+                raise TypeError("客观报告章节结构无效")
+            for block in section["blocks"]:
+                if not isinstance(block, dict):
+                    raise TypeError("客观报告内容无效")
+                if block.get("type") == "text" and isinstance(block.get("text"), str):
+                    continue
+                if (block.get("type") != "table" or not isinstance(block.get("columns"), list)
+                        or not isinstance(block.get("rows"), list)
+                        or not all(isinstance(column, str) for column in block["columns"])
+                        or any(not isinstance(row, list) or len(row) != len(block["columns"])
+                               or not all(isinstance(cell, str) for cell in row) for row in block["rows"])):
+                    raise ValueError("客观报告表格与列定义不一致")
+        return value
+
+    async def read_objective_report(self, report_id: str, kind: ReportKind) -> dict:
+        """只读原归档内容，缺失或损坏时不重新分析。"""
+        try:
+            response = await self._http.get(f"{self._base_url}/api/v1/reports/{report_id}/objective", timeout=15)
+            response.raise_for_status()
+            value = self._objective_payload(response.json(), kind=kind)
+            if value["report_id"] != report_id:
+                raise ValueError("原报告身份不一致")
+            return value
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
+            raise OSError("原报告不可读取") from exc
 
     async def latest_report_id(
         self, kind: ReportKind, query: str, effective_timeout: int
