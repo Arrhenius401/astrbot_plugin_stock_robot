@@ -3,7 +3,6 @@
 import asyncio
 import inspect
 import json
-import math
 import os
 import re
 import time
@@ -177,14 +176,7 @@ class StockRobotPlugin(Star):
             self.config.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS
         )
         self._launcher: ServiceLauncher | None = None
-        self._startup_timeout = float(self.config.get("startup_timeout_seconds", 60))
-        if not math.isfinite(self._startup_timeout) or self._startup_timeout <= 0:
-            raise ValueError("startup_timeout_seconds 必须大于 0")
-        self._install_timeout = float(
-            self.config.get("install_timeout_seconds", INSTALL_TIMEOUT_SECONDS)
-        )
-        if not math.isfinite(self._install_timeout) or self._install_timeout <= 0:
-            raise ValueError("install_timeout_seconds 必须为大于 0 的有限秒数")
+        self._startup_timeout = 60
         self._client = StockRobotClient(base_url, self._timeout_seconds, cache_path=data_dir / "index-identities.json")
         self._pending = PendingQueue(data_dir / "waiting.sqlite3")
         self._waiting_lock = FileLock(data_dir / "waiting-worker.lock")
@@ -216,10 +208,10 @@ class StockRobotPlugin(Star):
             runner=partial(
                 run_command,
                 log_path=data_dir / "service.log",
-                timeout=self._install_timeout,
+                timeout=INSTALL_TIMEOUT_SECONDS,
                 progress=progress,
             ),
-            install_timeout=self._install_timeout,
+            install_timeout=INSTALL_TIMEOUT_SECONDS,
             package_index_url=str(self.config.get("package_index_url") or "").strip(),
             progress=progress,
             llm_loader=partial(read_llm_config, self.context),
@@ -231,11 +223,8 @@ class StockRobotPlugin(Star):
         self._launcher.start_background()
         if self.config.get("webui_enabled") is True:
             try:
-                from astrbot import __version__
                 from astrbot.api import web  # noqa: F401 — 可选框架能力检查
-                version = tuple(int(item) for item in __version__.split(".")[:3])
-                if version < (4, 30, 3):
-                    raise ValueError("网页入口需要 AstrBot 4.30.3 或更新版本")
+
                 from .plugin.web import EmbeddedWeb
                 self._web = EmbeddedWeb(self, Path(__file__).parent)
                 self._web.register(self.context)

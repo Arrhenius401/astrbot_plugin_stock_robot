@@ -448,14 +448,15 @@ def test_settings_defaults_and_explicit_legacy_values(plugin_main, monkeypatch):
 
         monkeypatch.setattr(plugin_main, "ServiceLauncher", Launcher)
         monkeypatch.setattr(plugin_main, "ensure_chinese_font", lambda _, **kw: None)
-        for config, timeout in [({}, 1800),
-                ({"cleanup_previous_reports": False, "install_timeout_seconds": 2400,
-                  "auto_install": False, "service_port": 18080}, 2400)]:
+        for config in [{},
+                {"cleanup_previous_reports": False, "install_timeout_seconds": 2400, "startup_timeout_seconds": 999,
+                  "auto_install": False, "service_port": 18080}]:
             plugin = plugin_main.StockRobotPlugin(SimpleNamespace(), config)
             try:
                 await plugin.initialize()
                 assert callable(captured[-1]["settings_sync"])
-                assert plugin._install_timeout == timeout
+                assert captured[-1]["install_timeout"] == 1800
+                assert captured[-1]["timeout"] == 60
                 assert captured[-1]["auto_install"] is True
                 assert captured[-1]["archive_url"] is None and captured[-1]["extras"] == ""
                 assert plugin._base_url == f"http://127.0.0.1:{config.get('service_port', 25618)}"

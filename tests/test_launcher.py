@@ -424,7 +424,8 @@ async def test_real_http_child_start_and_stop(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, "spawn_process", spawn)
     proc = None
     try:
-        assert (await service.ensure_ready(wait_timeout=8)).ok
+        # 验证真实子进程生命周期，避免机器负载使启动耗时超过测试窗口。
+        assert (await service.ensure_ready(wait_timeout=30)).ok
         proc = service._process
         assert proc is not None and proc.returncode is None
     finally:

@@ -3,7 +3,7 @@
     "description": "在 AstrBot 中启用股票助手页面",
     "type": "bool",
     "default": false,
-    "hint": "从 AstrBot 后台打开现有股票助手界面，与聊天共用数据。需要 AstrBot 4.30.3 或更新版本。修改后重载插件生效。"
+    "hint": "从 AstrBot 后台打开现有股票助手界面，与聊天共用数据。修改后重载插件生效。"
   },
   "extra_analysis_enabled": {
     "description": "额外分析",
@@ -29,42 +29,10 @@
     "default": 150,
     "hint": "单次分析最多等待的时间；AstrBot 工具超时建议至少 180 秒。修改后重载插件生效。"
   },
-  "startup_timeout_seconds": {
-    "description": "服务就绪最长等待时间（秒）",
-    "type": "int",
-    "default": 60,
-    "hint": "服务未就绪时本次请求最多等待的时间；超时后后台继续准备。修改后重载插件生效。",
-    "invisible": true
-  },
-  "install_timeout_seconds": {
-    "description": "后台安装最长用时（秒）",
-    "type": "int",
-    "default": 1800,
-    "hint": "源码准备、安装依赖和换源重试共享此总时限。源码下载每次最多 300 秒。修改后重载插件生效。",
-    "invisible": true
-  },
   "package_index_url": {
     "description": "Python 安装包下载源（选填）",
     "type": "string",
     "default": "",
     "hint": "选填。留空先用清华源，失败后尝试安装工具原有设置；也可填写自定义 pip 源，例如 https://pypi.tuna.tsinghua.edu.cn/simple 。修改后重载插件生效。"
-  },
-  "base_url": {
-    "description": "旧地址迁移信息",
-    "type": "string",
-    "default": "",
-    "invisible": true
-  },
-  "bootstrap_extras": {
-    "description": "旧依赖迁移信息",
-    "type": "string",
-    "default": "",
-    "invisible": true
-  },
-  "source_archive_url": {
-    "description": "旧来源迁移信息",
-    "type": "string",
-    "default": "",
-    "invisible": true
   }
 }

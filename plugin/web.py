@@ -1,4 +1,4 @@
-"""通过 AstrBot 已登录的后台访问自建服务，不开放额外监听端口。"""
+"""通过 AstrBot 已登录的后台访问分析服务，不开放额外监听端口。"""
 from __future__ import annotations
 
 import asyncio
@@ -6,116 +6,17 @@ import json
 import re
 import secrets
 import shutil
-import time
-from collections import Counter
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import httpx
 
+from .client import DEFAULT_TIMEOUT_SECONDS
 from .runtime.bootstrap import runtime_path
 
 
 class WebError(ValueError):
     """可向管理用户展示的接入错误。"""
-
-
-# 固定接口快照，不能按客户端提供的 URL 任意转发。
-ROUTES: tuple[tuple[str, str], ...] = (
-    ('DELETE', '/api/v1/sessions/[^/]+'),
-    ('DELETE', '/api/v1/subscriptions/[^/]+'),
-    ('GET', '/api/v1/config'),
-    ('GET', '/api/v1/indices'),
-    ('GET', '/api/v1/indices/resolve'),
-    ('GET', '/api/v1/industry\\-mapping/[^/]+'),
-    ('GET', '/api/v1/logs'),
-    ('GET', '/api/v1/maintenance/status'),
-    ('GET', '/api/v1/push/status'),
-    ('GET', '/api/v1/push/symbols'),
-    ('GET', '/api/v1/radar/backtests'),
-    ('GET', '/api/v1/radar/backtests/latest'),
-    ('GET', '/api/v1/radar/backtests/tasks/[^/]+'),
-    ('GET', '/api/v1/radar/collector/autostart'),
-    ('GET', '/api/v1/radar/collector/config'),
-    ('GET', '/api/v1/radar/collector/runs'),
-    ('GET', '/api/v1/radar/collector/runs/[^/]+'),
-    ('GET', '/api/v1/radar/collector/startup'),
-    ('GET', '/api/v1/radar/collector/status'),
-    ('GET', '/api/v1/radar/overseas'),
-    ('GET', '/api/v1/radar/performance'),
-    ('GET', '/api/v1/radar/pools'),
-    ('GET', '/api/v1/radar/refresh/[^/]+'),
-    ('GET', '/api/v1/radar/score\\-profiles/[^/]+'),
-    ('GET', '/api/v1/radar/snapshots/[^/]+'),
-    ('GET', '/api/v1/radar/snapshots/latest'),
-    ('GET', '/api/v1/radar/stocks/[^/]+'),
-    ('GET', '/api/v1/radar/stocks/[^/]+/completion/plan'),
-    ('GET', '/api/v1/radar/stocks/[^/]+/financial\\-review/scope'),
-    ('GET', '/api/v1/radar/stocks/[^/]+/members'),
-    ('GET', '/api/v1/radar/stocks/[^/]+/screening'),
-    ('GET', '/api/v1/radar/stocks/[^/]+/screening/companies/[^/]+'),
-    ('GET', '/api/v1/radar/stocks/[^/]+/screening/preview'),
-    ('GET', '/api/v1/radar/stocks/[^/]+/screening/rules'),
-    ('GET', '/api/v1/radar/stocks/[^/]+/screening/tasks/latest'),
-    ('GET', '/api/v1/radar/stocks/candidates'),
-    ('GET', '/api/v1/radar/stocks/companies/[^/]+'),
-    ('GET', '/api/v1/radar/stocks/companies/[^/]+/manual\\-review\\-packet'),
-    ('GET', '/api/v1/radar/stocks/companies/[^/]+/research\\-summary'),
-    ('GET', '/api/v1/radar/stocks/drafts'),
-    ('GET', '/api/v1/radar/stocks/memberships/events'),
-    ('GET', '/api/v1/radar/stocks/screening/tasks/[^/]+'),
-    ('GET', '/api/v1/radar/stocks/updates'),
-    ('GET', '/api/v1/radar/stocks/updates/[^/]+'),
-    ('GET', '/api/v1/radar/stocks/updates/[^/]+/financial\\-results'),
-    ('GET', '/api/v1/radar/stocks/updates/latest'),
-    ('GET', '/api/v1/radar/universes'),
-    ('GET', '/api/v1/radar/updates/latest'),
-    ('GET', '/api/v1/reports'),
-    ('GET', '/api/v1/reports/[^/]+'),
-    ('GET', '/api/v1/reports/[^/]+/download'),
-    ('GET', '/api/v1/sessions'),
-    ('GET', '/api/v1/sessions/[^/]+/artifacts/[^/]+'),
-    ('GET', '/api/v1/sessions/[^/]+/messages'),
-    ('GET', '/api/v1/subscriptions'),
-    ('GET', '/api/v1/subscriptions/[^/]+'),
-    ('GET', '/api/v1/subscriptions/[^/]+/runs'),
-    ('GET', '/api/v1/subscriptions/[^/]+/runs/[^/]+'),
-    ('GET', '/api/v1/tools'),
-    ('PATCH', '/api/v1/sessions/[^/]+'),
-    ('POST', '/api/v1/analyze'),
-    ('POST', '/api/v1/chat'),
-    ('POST', '/api/v1/commentary/retry'),
-    ('POST', '/api/v1/gold'),
-    ('POST', '/api/v1/index'),
-    ('POST', '/api/v1/index/commentary/retry'),
-    ('POST', '/api/v1/indices/refresh'),
-    ('POST', '/api/v1/industry\\-mapping/update'),
-    ('POST', '/api/v1/maintenance/sweep'),
-    ('POST', '/api/v1/push/email/test'),
-    ('POST', '/api/v1/radar/backtests'),
-    ('POST', '/api/v1/radar/collector/runs'),
-    ('POST', '/api/v1/radar/collector/runs/[^/]+/retry'),
-    ('POST', '/api/v1/radar/refresh'),
-    ('POST', '/api/v1/radar/stocks/[^/]+/completion/apply'),
-    ('POST', '/api/v1/radar/stocks/[^/]+/dividend\\-review'),
-    ('POST', '/api/v1/radar/stocks/[^/]+/financial\\-review'),
-    ('POST', '/api/v1/radar/stocks/[^/]+/screening/update'),
-    ('POST', '/api/v1/radar/stocks/[^/]+/turnover\\-review'),
-    ('POST', '/api/v1/radar/stocks/[^/]+/update'),
-    ('POST', '/api/v1/radar/stocks/companies/[^/]+/draft'),
-    ('POST', '/api/v1/radar/stocks/companies/[^/]+/research\\-explanation'),
-    ('POST', '/api/v1/radar/stocks/companies/[^/]+/reviews'),
-    ('POST', '/api/v1/radar/stocks/discover'),
-    ('POST', '/api/v1/radar/stocks/membership\\-changes'),
-    ('POST', '/api/v1/radar/stocks/reference\\-review'),
-    ('POST', '/api/v1/subscriptions'),
-    ('POST', '/api/v1/subscriptions/[^/]+/run'),
-    ('PUT', '/api/v1/config'),
-    ('PUT', '/api/v1/radar/collector/autostart'),
-    ('PUT', '/api/v1/radar/collector/config'),
-    ('PUT', '/api/v1/radar/collector/startup'),
-    ('PUT', '/api/v1/subscriptions/[^/]+'),
-)
 
 
 class EmbeddedWeb:
@@ -124,88 +25,73 @@ class EmbeddedWeb:
         self.root = root
         self.closed = False
         self.published = False
-        self.generation = secrets.token_urlsafe(24)
-        self.reservations: dict[str, str] = {}
-        self.reservation_timers: dict[str, asyncio.TimerHandle] = {}
-        self.tickets: dict[str, tuple[str, float, dict]] = {}
-        self.tasks: dict[asyncio.Task, str] = {}
-        self.client = httpx.AsyncClient(timeout=httpx.Timeout(180, read=600), follow_redirects=False, trust_env=False)
+        self.tickets: dict[str, tuple[str | None, dict]] = {}
+        self.ticket_timers: dict[str, asyncio.TimerHandle] = {}
+        self.tasks: set[asyncio.Task] = set()
+        # 上游任务自行控制执行期限，网页代理不再附加整请求或读流期限。
+        self.client = httpx.AsyncClient(timeout=None, follow_redirects=False, trust_env=False)
 
     def check(self):
         launcher = self.plugin._launcher
         if self.closed or self.plugin.config.get("webui_enabled") is not True:
             raise WebError("股票助手网页入口未启用")
-        if launcher is None or launcher.state != "ready" or not launcher.owns_process:
+        if launcher is None or launcher.state != "ready":
             raise WebError("本插件的分析服务尚未就绪，请查看插件日志并稍后重试")
         return launcher
 
     @staticmethod
     def validate(path: str, method: str) -> None:
         parsed = urlsplit(path)
+        decoded = unquote(parsed.path)
+        while unquote(decoded) != decoded:
+            decoded = unquote(decoded)
         if (parsed.scheme or parsed.netloc or parsed.fragment or "\\" in path
-                or any(part in {".", ".."} for part in unquote(parsed.path).split("/"))
-                or not any(method == verb and re.fullmatch(pattern, parsed.path) for verb, pattern in ROUTES)):
-            raise WebError("此接口不允许通过插件页面访问")
+                or any(ord(char) < 32 for char in path)
+                or not decoded.startswith("/api/v1/")
+                or any(part in {".", ".."} for part in decoded.split("/"))
+                or "\\" in decoded):
+            raise WebError("请求必须指向已连接分析服务的 API")
 
-    def prepare(self, username: str, body: dict) -> str:
+    def prepare(self, username: str | None, body: dict) -> str:
         self.check()
-        now = time.monotonic()
-        self.tickets = {key: value for key, value in self.tickets.items() if value[1] > now}
-        if len(self.tickets) >= 32 or sum(item[0] == username for item in self.tickets.values()) >= 8:
-            raise WebError("待处理请求过多，请稍后重试")
-        if not isinstance(body.get("message"), str) or not body["message"].strip():
-            raise WebError("message 不能为空")
         key = secrets.token_urlsafe(32)
-        self.tickets[key] = (username, now + 60, body)
+        self.tickets[key] = (username, body)
+        # 仅回收无人领取的中转消息；已订阅的分析没有这项期限。
+        wait = self.plugin.config.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS
+        self.ticket_timers[key] = asyncio.get_running_loop().call_later(float(wait), self.discard, key)
         return key
 
-    def consume(self, username: str, key: str) -> dict:
-        self.check()
-        record = self.tickets.get(key)
-        if record is None or record[0] != username or record[1] < time.monotonic():
-            raise WebError("流凭据无效或已过期，请重新发送消息")
-        counts = Counter(self.reservations.values())
-        if len(self.reservations) >= 4 or counts[username] >= 2:
-            raise WebError("当前网页分析较多，请稍后重试")
-        del self.tickets[key]
-        self.reservations[key] = username
-        self.reservation_timers[key] = asyncio.get_running_loop().call_later(60, self.release, key)
-        return record[2]
-
-    def release(self, key):
-        self.reservations.pop(key, None)
-        timer = self.reservation_timers.pop(key, None)
+    def discard(self, key: str) -> None:
+        self.tickets.pop(key, None)
+        timer = self.ticket_timers.pop(key, None)
         if timer is not None:
             timer.cancel()
 
-    async def identity(self, raw):
-        # 清除请求级鉴权缓存，每次重新检查 JWT 有效期，拒绝 API key 与资源 token。
-        from astrbot.dashboard.api.auth import require_dashboard_user
-        from starlette.requests import Request
-        scope = dict(raw.scope, state={})
-        return await require_dashboard_user(Request(scope))
+    def consume(self, username: str | None, key: str) -> dict:
+        self.check()
+        record = self.tickets.get(key)
+        if record is None or record[0] != username:
+            raise WebError("消息中转编号无效或已回收，请重新发送消息")
+        self.discard(key)
+        return record[1]
 
     async def guarded(self, action, **kwargs):
         from astrbot.api.web import request
         from starlette.responses import JSONResponse
-        raw = request._request
-        username = await self.identity(raw)
+        # 身份与访问权限由 AstrBot 注册路由时校验，不另行检查 JWT。
+        username = request.username
         try:
             self.check()
             if not self.published:
                 raise WebError("绑定版本的网页资源尚未就绪，请稍后重载页面")
-            body = await request.json() if raw.method == "POST" else None
-            if action in {"request", "prepare"} and (not isinstance(body, dict) or body.get("generation") != self.generation):
-                raise WebError("网页版本已变化，请重新打开插件页面")
-            if action == "download" and request.query.get("generation") != self.generation:
-                raise WebError("网页版本已变化，请重新打开插件页面")
+            body = await request.json() if request.method == "POST" else None
             if action == "prepare":
                 if not isinstance(body, dict):
                     raise WebError("请求必须是 JSON 对象")
                 return JSONResponse({"ticket": self.prepare(username, body)})
             if action == "stream":
                 payload = self.consume(username, kwargs["key"])
-                return self.stream(raw, username, payload, kwargs["key"])
+                return self.stream(payload)
             if action == "download":
                 path = request.query.get("path", "")
                 self.validate(path, "GET")
@@ -218,10 +104,6 @@ class EmbeddedWeb:
             if not isinstance(path, str) or not isinstance(method, str):
                 raise WebError("请求路径或方法无效")
             self.validate(path, method)
-            if urlsplit(path).path == "/api/v1/config" and method == "PUT":
-                data = body.get("body")
-                if not isinstance(data, dict) or not isinstance(data.get("config"), dict) or "api" in data["config"]:
-                    raise WebError("插件页面不能修改服务监听设置")
             return await self.forward(path, method, body.get("body"))
         except WebError as error:
             return JSONResponse({"detail": str(error)}, status_code=403)
@@ -233,11 +115,6 @@ class EmbeddedWeb:
         launcher = self.check()
         response = await self.client.request(method, launcher.base_url + path, json=body)
         content = response.content
-        if urlsplit(path).path == "/api/v1/config" and response.status_code == 200:
-            payload = response.json()
-            # 复用主仓远程配置展示限制，不开放文件编辑与明文凭据。
-            payload["remote_web"] = True
-            content = json.dumps(payload).encode()
         headers = {"Cache-Control": "no-store"}
         if download:
             headers["Content-Disposition"] = response.headers.get("content-disposition", "attachment; filename=report.md")
@@ -247,55 +124,31 @@ class EmbeddedWeb:
         return Response(content, status_code=response.status_code,
                         media_type=response.headers.get("content-type", "application/json"), headers=headers)
 
-    def stream(self, raw, username, body, key):
+    def stream(self, body):
         from starlette.responses import StreamingResponse
+
         async def relay():
-            if key not in self.reservations:
-                raise WebError("流请求预留已失效，请重新发送消息")
             task = asyncio.current_task()
-            timer = self.reservation_timers.pop(key, None)
-            if timer is not None:
-                timer.cancel()
-            self.tasks[task] = username
-            pending = None
+            self.tasks.add(task)
             try:
                 launcher = self.check()
                 async with self.client.stream("POST", launcher.base_url + "/api/v1/chat/stream", json=body) as response:
                     response.raise_for_status()
-                    try:
-                        iterator = response.aiter_bytes().__aiter__()
-                        while True:
-                            self.check()
-                            await self.identity(raw)
-                            if pending is None:
-                                pending = asyncio.create_task(anext(iterator))
-                            done, _ = await asyncio.wait({pending}, timeout=5)
-                            if not done:
-                                continue
-                            try:
-                                chunk = pending.result()
-                            except StopAsyncIteration:
-                                break
-                            pending = None
-                            yield chunk
-                    finally:
-                        if pending is not None:
-                            pending.cancel()
-                            await asyncio.gather(pending, return_exceptions=True)
-                            pending = None
+                    async for chunk in response.aiter_bytes():
+                        self.check()
+                        yield chunk
+            except httpx.HTTPError:
+                error = {"type": "error", "message": "分析服务连接中断，请查看历史记录或重试"}
+                yield ("data: " + json.dumps(error, ensure_ascii=False) + "\n\n").encode()
             finally:
-                if pending is not None:
-                    pending.cancel()
-                    await asyncio.gather(pending, return_exceptions=True)
-                self.tasks.pop(task, None)
-                self.release(key)
+                self.tasks.discard(task)
+
         return StreamingResponse(relay(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
 
     async def close(self):
         self.closed = True
-        self.tickets.clear()
-        for key in list(self.reservations):
-            self.release(key)
+        for key in list(self.tickets):
+            self.discard(key)
         tasks = list(self.tasks)
         for task in tasks:
             task.cancel()
@@ -311,17 +164,23 @@ class EmbeddedWeb:
         source = runtime_path(launcher.instance) / "src/src/api/static"
         if "StockRobotTransport" not in (source / "js/api.js").read_text("utf-8"):
             raise WebError("绑定版本尚不支持网页嵌入，需要发布并绑定支持嵌入的主仓版本")
-        views = self.root / "views"
+        for directory in ("pages", "views"):
+            self._publish_assets(source, self.root / directory)
+        self.published = True
+
+    def _publish_assets(self, source: Path, views: Path):
+        replaced = False
         views.mkdir(exist_ok=True)
-        target = views / (".stock-" + self.generation)
+        staging_id = secrets.token_urlsafe(24)
+        target = views / (".stock-" + staging_id)
         target.mkdir()
         active = views / "stock"
-        previous = views / (".previous-" + self.generation)
+        previous = views / (".previous-" + staging_id)
         try:
             # 静态文件约 1 MB，同步复制避免取消后线程仍向已清理目录写入。
             shutil.copytree(source, target, dirs_exist_ok=True)
             adapter = (self.root / "plugin/web_bridge.js").read_text("utf-8")
-            (target / "host.js").write_text(adapter.replace("@generation@", self.generation), "utf-8")
+            (target / "host.js").write_text(adapter, "utf-8")
             html = (target / "index.html").read_text("utf-8")
             html = html.replace('<script type="module"', '<script type="module" src="./host.js"></script>\n<script type="module"', 1)
             (target / "index.html").write_text(html, "utf-8")
@@ -333,9 +192,9 @@ class EmbeddedWeb:
                 if previous.exists():
                     previous.rename(active)
                 raise
-            self.published = True
+            replaced = True
         finally:
-            for artifact in (target, previous if self.published else target):
+            for artifact in (target, previous if replaced else target):
                 if artifact.exists():
                     resolved = artifact.resolve()
                     if resolved.parent != views.resolve() or artifact.is_symlink():

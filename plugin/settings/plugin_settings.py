@@ -59,7 +59,7 @@ def migrate_port(config: Any, data_dir: Path) -> int:
                 with os.fdopen(descriptor, "wb") as output:
                     output.write(Path(config_path).read_bytes())
         config["service_port"] = port
-        config["base_url"] = ""
+        config.pop("base_url", None)
         save = getattr(config, "save_config", None)
         if callable(save):
             save()

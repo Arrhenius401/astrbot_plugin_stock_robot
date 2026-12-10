@@ -52,7 +52,7 @@ def test_port_migration_is_saved_once_and_keeps_backup(tmp_path):
     original = Path(config.config_path).read_bytes()
     data = tmp_path / "data"
     assert settings().migrate_port(config, data) == 18080
-    assert config.saved == 1 and config["base_url"] == ""
+    assert config.saved == 1 and "base_url" not in config
     assert (data / "config-before-port-migration.json").read_bytes() == original
     config["service_port"] = 18081
     assert settings().migrate_port(config, data) == 18081

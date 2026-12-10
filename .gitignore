@@ -214,3 +214,7 @@ __marimo__/
 views/stock/
 views/.stock-*/
 views/.previous-*/
+
+pages/stock/
+pages/.stock-*/
+pages/.previous-*/

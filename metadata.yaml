@@ -7,9 +7,3 @@ version: 1.5.0
 author: Arrhenius401
 repo: https://github.com/Arrhenius401/astrbot_plugin_stock_robot
 astrbot_version: ">=4.27.0"  # 开发与验证基线 4.27.0
-
-views:
-  - name: stock
-    title: 股票助手
-    description: 打开股票助手现有网页，与聊天共用同一分析服务和数据。
-    target: plugin_page

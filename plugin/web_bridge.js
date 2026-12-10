@@ -1,8 +1,7 @@
 // AstrBot 专用适配，仅在插件复制的主仓静态页面中加载。
-const bridge = window.AstrBotPluginView;
-const generation = "@generation@";
+const bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
 const ready = bridge ? bridge.ready() : Promise.reject(new Error("请从 AstrBot 后台打开股票助手"));
-const post = async (endpoint, body) => { await ready; return bridge.apiPost(endpoint, { ...body, generation }); };
+const post = async (endpoint, body) => { await ready; return bridge.apiPost(endpoint, body); };
 const subscriptions = new Set();
 window.StockRobotTransport = {
   async fetch(path, options = {}) {
@@ -15,7 +14,7 @@ window.StockRobotTransport = {
   },
   async download(path) {
     await ready;
-    return bridge.download("web/download", { path, generation });
+    return bridge.download("web/download", { path });
   },
   async consumeSSE(path, body, handlers, signal) {
     if (signal?.aborted) throw new DOMException("已取消", "AbortError");
