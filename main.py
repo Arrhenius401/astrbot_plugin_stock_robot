@@ -58,7 +58,7 @@ from .plugin.settings.plugin_settings import migrate_port, resolve_legacy_extras
 from .plugin.settings.service_settings import SyncOutcome, sync_service_settings
 
 # 每个插件版本固定绑定已完成兼容验收的主仓正式标签，不追随开发分支或 latest。
-MANAGED_RELEASE_TAG = "v0.6.0"
+MANAGED_RELEASE_TAG = "v0.6.1"
 
 
 LATE_REPORT_WAIT_SECONDS = 120

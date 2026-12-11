@@ -3,7 +3,7 @@ display_name: 股票分析助手
 short_desc: 在 AstrBot 里查询 A 股、港股和美股个股，查看沪深300、纳斯达克100、日经225等指数研报，也可获取黄金市场简报。报告以图片发到当前聊天。
 desc: |
   发送股票代码或指数名称即可获取研报。个股报告列出行情、财务和估值数据。指数报告覆盖 A 股、港股和美股指数，也支持日经225、韩国 KOSPI、英国富时100 和 EURO STOXX 50。询问黄金走势可获取国内和国际金价简报。默认展示客观数据，在插件配置中开启额外分析后，个股和指数报告还会提供规则判断和 AI 解读。
-version: 1.5.0
+version: 1.5.1
 author: Arrhenius401
 repo: https://github.com/Arrhenius401/astrbot_plugin_stock_robot
 astrbot_version: ">=4.27.0"  # 开发与验证基线 4.27.0
