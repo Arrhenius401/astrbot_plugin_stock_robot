@@ -215,6 +215,9 @@ views/stock/
 views/.stock-*/
 views/.previous-*/
 
+# codegraph
+.codegraph/
+
 pages/stock/
 pages/.stock-*/
 pages/.previous-*/
